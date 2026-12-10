@@ -46,18 +46,18 @@ void GSM_GetDisplay(u64 out[6]); // gsm_api.c (patch_neutrino.py step 5)
 #define PAD_CIRCLE 0x2000
 #define PAD_CROSS  0x4000
 
-// 144 x 54: three items in a 6x8 font at 2x (12x16 cells), 17 px apart
-#define BOX_W  144
-#define BOX_H  54 // even: STRIP lines per upload
-#define STRIP  2 // lines per upload
+// 144 x 54: three items in the 5x7 font at 2x (12x16 cells), 17 px apart
+#define BOX_W  144 // a multiple of 16: one line is whole qwords at 2, 3 and 4 bytes a pixel
+#define BOX_H  54
 #define TEXT_X 28
 #define MARK_X 10
 #define ROW_Y(i) (3 + (i) * 17) // a glyph's 8th row is blank: the last row clears the border
 // phase 19: the achievement notice, two rows of 5x7 ASCII at 2x: "LOGRO DESBLOQUEADO  5 PTS" and the title
 #define NOTE_CHARS 31
-#define NOTE_W_MAX ((20 + NOTE_CHARS * 12 + 7) & ~7) // box_w is a multiple of 8: whole qwords at 2, 3, 4 bytes a pixel
+#define NOTE_W_MAX ((20 + NOTE_CHARS * 12 + 15) & ~15) // box_w is a multiple of 16 (see BOX_W)
 #define NOTE_TICKS (5u * 147456000u) // 2.5 s of EE clock
-static u32 packet[(7 * 16 + NOTE_W_MAX * STRIP * 4) / 4] __attribute__((aligned(64)));
+// one line per upload, its packet on the IGR thread's stack (vram_write): not 3 KB of .bss in ee_core's region
+#define PACKET_WORDS ((7 * 16 + NOTE_W_MAX * 4) / 4)
 static u32 box_w, box_h, box_bp, box_bw, box_psm, box_x, box_y, box_bpc, box_done; // the box shown now
 static int notice;
 static char note_text[2][NOTE_CHARS + 1];
@@ -82,38 +82,12 @@ static const u8 font[64][5] = {
     {0x02, 0x04, 0x08, 0x10, 0x20}, {0x00, 0x41, 0x41, 0x41, 0x7f}, {0x04, 0x02, 0x01, 0x02, 0x04}, {0x40, 0x40, 0x40, 0x40, 0x40}, // bs]^_
 };
 
-// 5x7 glyphs in 6x8 cells (the 6th column and 8th row are the gaps), bit 7 = left column
-enum { G_A, G_C, G_E, G_G, G_I, G_L, G_N, G_P, G_R, G_MARK, G_S, G_T, G_O, G_W, G_F, G_D, G_SP, G_END = 0xff };
-static const u8 glyph[][8] = {
-    {0x70, 0x88, 0x88, 0xf8, 0x88, 0x88, 0x88, 0x00}, // A
-    {0x78, 0x80, 0x80, 0x80, 0x80, 0x80, 0x78, 0x00}, // C
-    {0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0xf8, 0x00}, // E
-    {0x78, 0x80, 0x80, 0x98, 0x88, 0x88, 0x78, 0x00}, // G
-    {0xf8, 0x20, 0x20, 0x20, 0x20, 0x20, 0xf8, 0x00}, // I
-    {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xf8, 0x00}, // L
-    {0x88, 0xc8, 0xa8, 0x98, 0x88, 0x88, 0x88, 0x00}, // N
-    {0xf0, 0x88, 0x88, 0xf0, 0x80, 0x80, 0x80, 0x00}, // P
-    {0xf0, 0x88, 0x88, 0xf0, 0xa0, 0x90, 0x88, 0x00}, // R
-    {0x80, 0xc0, 0xe0, 0xf0, 0xe0, 0xc0, 0x80, 0x00}, // selection mark
-    {0x78, 0x80, 0x80, 0x70, 0x08, 0x08, 0xf0, 0x00}, // S (phase 18: English labels)
-    {0xf8, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00}, // T
-    {0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70, 0x00}, // O
-    {0x88, 0x88, 0x88, 0xa8, 0xa8, 0xd8, 0x88, 0x00}, // W
-    {0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0x80, 0x00}, // F
-    {0xf0, 0x88, 0x88, 0x88, 0x88, 0x88, 0xf0, 0x00}, // D (Portuguese labels)
-    {0}, // space
-};
 enum { M_REBOOT, M_OFF, M_CANCEL, M_ITEMS };
-static const u8 labels[3][M_ITEMS][10] = { // eec.IgrLang: the launcher's [ui] idioma (phase 18): es, en, pt
-    {{G_R, G_E, G_I, G_N, G_I, G_C, G_I, G_A, G_R, G_END}, // REINICIAR
-     {G_A, G_P, G_A, G_G, G_A, G_R, G_END},                // APAGAR
-     {G_C, G_A, G_N, G_C, G_E, G_L, G_A, G_R, G_END}},     // CANCELAR
-    {{G_R, G_E, G_S, G_T, G_A, G_R, G_T, G_END},           // RESTART
-     {G_P, G_O, G_W, G_E, G_R, G_SP, G_O, G_F, G_F, G_END}, // POWER OFF
-     {G_C, G_A, G_N, G_C, G_E, G_L, G_END}},               // CANCEL
-    {{G_R, G_E, G_I, G_N, G_I, G_C, G_I, G_A, G_R, G_END}, // REINICIAR
-     {G_D, G_E, G_S, G_L, G_I, G_G, G_A, G_R, G_END},      // DESLIGAR
-     {G_C, G_A, G_N, G_C, G_E, G_L, G_A, G_R, G_END}},     // CANCELAR
+// in the notice's 5x7 font (one font, not two: ~300 bytes of ee_core's region)
+static const char *const labels[3][M_ITEMS] = { // eec.IgrLang: the launcher's [ui] idioma (phase 18): es, en, pt
+    {"REINICIAR", "APAGAR", "CANCELAR"},
+    {"RESTART", "POWER OFF", "CANCEL"},
+    {"REINICIAR", "DESLIGAR", "CANCELAR"},
 };
 #define label labels[eec.IgrLang < 3 ? eec.IgrLang : 0]
 
@@ -171,17 +145,7 @@ static u32 xfer_setup(u32 *p, u64 bitbltbuf, u32 x, u32 y, u32 w, u32 h, u32 dat
     return 7;
 }
 
-static int text_pixel(const u8 *s, u32 x, u32 y) // a string at 2x, (x, y) relative to its top left
-{
-    if (y >= 16)
-        return 0;
-    for (; *s != G_END; s++, x -= 12)
-        if (x < 12)
-            return glyph[*s][y / 2] & (0x80 >> (x / 2));
-    return 0;
-}
-
-static int ascii_pixel(const char *s, u32 x, u32 y) // as text_pixel, in ASCII
+static int ascii_pixel(const char *s, u32 x, u32 y) // a string at 2x, (x, y) relative to its top left
 {
     if (y >= 16)
         return 0;
@@ -213,10 +177,9 @@ static int menu_colour(u32 x, u32 y)
         u32 ty = y - ROW_Y(i);
         if (ty >= 16)
             continue;
-        static const u8 mark[2] = {G_MARK, G_END};
-        if (i == sel && x >= MARK_X && text_pixel(mark, x - MARK_X, ty))
+        if (i == sel && x >= MARK_X && ascii_pixel(">", x - MARK_X, ty))
             return C_SEL;
-        if (x >= TEXT_X && text_pixel(label[i], x - TEXT_X, ty))
+        if (x >= TEXT_X && ascii_pixel(label[i], x - TEXT_X, ty))
             return i == sel ? C_SEL : C_ITEM;
     }
     return C_PANEL;
@@ -237,15 +200,15 @@ static void render_line(u8 *d, u32 y) // box line y into d
     }
 }
 
-static void vram_write(void)
+static void vram_write(void) // on the IGR thread (4 KB stack at 0x94000): the packet is ~1.7 KB of it
 {
+    u32 packet[PACKET_WORDS] __attribute__((aligned(64)));
     u32 chcr = *D1_CHCR;
-    u32 line = box_w * bpp, qw = line * STRIP / 16;
-    for (u32 y0 = 0; y0 < box_h; y0 += STRIP) {
-        u32 n = xfer_setup(packet, (u64)box_bp << 32 | (u64)box_bw << 48 | (u64)box_psm << 56, box_x, box_y + y0,
-                           box_w, STRIP, qw);
-        for (u32 l = 0; l < STRIP; l++)
-            render_line((u8 *)(packet + n * 4) + l * line, y0 + l);
+    u32 line = box_w * bpp, qw = line / 16;
+    for (u32 y = 0; y < box_h; y++) {
+        u32 n = xfer_setup(packet, (u64)box_bp << 32 | (u64)box_bw << 48 | (u64)box_psm << 56, box_x, box_y + y,
+                           box_w, 1, qw);
+        render_line((u8 *)(packet + n * 4), y);
         vif1_send(packet, n + qw);
     }
     *D1_CHCR = chcr;
@@ -364,7 +327,7 @@ void Notice_Run(u32 id, u32 points)
     for (u32 i = 0; i < eec.RaTitleCount; i++)
         if (*(u32 *)(eec.RaTitles + i * EEC_RA_TITLE) == id)
             m = put(note_text[1], 0, (const char *)eec.RaTitles + i * EEC_RA_TITLE + 4);
-    box_w = (20 + 12 * (n > m ? n : m) + 7) & ~7; // whole qwords per two lines at 2, 3 and 4 bytes a pixel
+    box_w = (20 + 12 * (n > m ? n : m) + 15) & ~15; // whole qwords per line at 2, 3 and 4 bytes a pixel
     box_h = m ? 40 : 22;                         // two rows, or the first only
     notice = 1;
     if (box_open(1)) {
