@@ -9,7 +9,9 @@
 #define GS_REG_SYNCH1   ((vu64 *)0x12000040)
 #define GS_REG_SYNCH2   ((vu64 *)0x12000050)
 #define GS_REG_SYNCHV   ((vu64 *)0x12000060)
+#define GS_REG_DISPFB1  ((vu64 *)0x12000070) // NULD: the in-game menu reads the shown frame
 #define GS_REG_DISPLAY1 ((vu64 *)0x12000080)
+#define GS_REG_DISPFB2  ((vu64 *)0x12000090) // NULD
 #define GS_REG_DISPLAY2 ((vu64 *)0x120000A0)
 #define GS_REG_BGCOLOR  ((vu64 *)0x120000E0)
 #define GS_REG_CSR      ((vu64 *)0x12001000)

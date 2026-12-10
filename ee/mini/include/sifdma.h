@@ -37,6 +37,7 @@ int SifDmaStat(u32 id);
 void SifStopDma(void);
 void SifSetDChain(void);
 void iSifSetDChain(void);
+int iSifDmaStat(u32 id); // NULD: ra.c, from the VBLANK handler
 int SifSetReg(u32 reg, int value);
 int SifGetReg(u32 reg);
 

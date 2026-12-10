@@ -22,6 +22,23 @@ typedef struct
     u32 option;
 } ee_sema_t;
 
+// NULD: a thread, as the BIOS takes it (CreateThread)
+typedef struct
+{
+    int status;
+    void *func;
+    void *stack;
+    int stack_size;
+    void *gp_reg;
+    int initial_priority;
+    int current_priority;
+    u32 attr;
+    u32 option;
+} ee_thread_t;
+
+#define INTC_VBLANK_S 2
+#define INTC_VBLANK_E 3
+
 // The BIOS's system calls
 void LoadExecPS2(const char *filename, int argc, char **argv) __attribute__((noreturn));
 int ExecPS2(void *entry, void *gp, int argc, char **argv);
@@ -38,6 +55,29 @@ int WaitSema(int id);
 void FlushCache(int operation);
 void SetSyscall(int number, void *handler);
 void _print(const char *fmt, ...);
+// NULD: the IGR's thread and VBLANK handler (igr.c)
+int AddIntcHandler(int cause, int (*handler)(int cause), int next);
+int _EnableIntc(int cause);
+int CreateThread(ee_thread_t *thread);
+int StartThread(int id, void *arg);
+int ChangeThreadPriority(int id, int priority);
+int SuspendThread(int id);
+int ResumeThread(int id);
+int _iWakeupThread(int id);
+int iSuspendThread(int id);
+int iChangeThreadPriority(int id, int priority);
+int _iDisableIntc(int cause);
+int _iDisableDmac(int channel);
+#define iDisableIntc _iDisableIntc // from a handler: interrupts are already off
+#define iDisableDmac _iDisableDmac
+void ResetEE(u32 init_bitfield);
+void Exit(int code) __attribute__((noreturn));
+int _InitTLB(void);
+// ponytail: the BIOS's own TLB reset; kernels 1.00/1.01 (SCPH-10000/15000) lack it, ps2sdk patches one in
+#define InitTLB() ((void)_InitTLB())
+#define INTC_SBUS 1
+#define iWakeupThread _iWakeupThread // from a handler, never on the running thread (SCE's hack not needed)
+#define ExitHandler() __asm__ __volatile__("sync\n\tei")
 
 // Interrupts: DIntr returns if they were enabled
 int DIntr(void);
@@ -46,6 +86,7 @@ int EnableDmac(int channel);
 #define DI() __asm__ volatile("di\n\tsync.p" : : : "memory")
 #define EI() __asm__ volatile("ei" : : : "memory")
 int DisableDmac(int channel);
+int EnableIntc(int cause); // NULD
 
 // Write back and invalidate the data cache's lines: [start, end]
 void SyncDCache(void *start, void *end);

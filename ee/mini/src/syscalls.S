@@ -24,6 +24,21 @@
     SYSCALL _DisableDmac, __NR__DisableDmac
     SYSCALL GetThreadId, __NR_GetThreadId
     SYSCALL SleepThread, __NR_SleepThread
+    SYSCALL AddIntcHandler, __NR_AddIntcHandler // NULD: the IGR's thread and VBLANK handler
+    SYSCALL _EnableIntc, __NR__EnableIntc
+    SYSCALL CreateThread, __NR_CreateThread
+    SYSCALL StartThread, __NR_StartThread
+    SYSCALL ChangeThreadPriority, __NR_ChangeThreadPriority
+    SYSCALL SuspendThread, __NR_SuspendThread
+    SYSCALL ResumeThread, __NR_ResumeThread
+    SYSCALL _iWakeupThread, __NR__iWakeupThread
+    SYSCALL iSuspendThread, __NR_iSuspendThread
+    SYSCALL iChangeThreadPriority, __NR_iChangeThreadPriority
+    SYSCALL _iDisableIntc, __NR__iDisableIntc
+    SYSCALL _iDisableDmac, __NR__iDisableDmac
+    SYSCALL ResetEE, __NR_ResetEE
+    SYSCALL Exit, __NR_Exit
+    SYSCALL _InitTLB, __NR__InitTLB
     SYSCALL CreateSema, __NR_CreateSema
     SYSCALL DeleteSema, __NR_DeleteSema
     SYSCALL iSignalSema, __NR_iSignalSema
@@ -33,6 +48,7 @@
     SYSCALL SetSyscall, __NR_SetSyscall
     SYSCALL _print, __NR__print
     SYSCALL SifDmaStat, __NR_SifDmaStat
+    SYSCALL iSifDmaStat, __NR_iSifDmaStat
     SYSCALL SifSetDma, __NR_SifSetDma
     SYSCALL iSifSetDma, __NR_iSifSetDma
     SYSCALL SifSetDChain, __NR_SifSetDChain

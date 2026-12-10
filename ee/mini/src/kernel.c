@@ -42,6 +42,7 @@ static int with_intr_disabled(int (*syscall)(int), int channel)
 
 int EnableDmac(int channel) { return with_intr_disabled(_EnableDmac, channel); }
 int DisableDmac(int channel) { return with_intr_disabled(_DisableDmac, channel); }
+int EnableIntc(int cause) { return with_intr_disabled(_EnableIntc, cause); } // NULD
 
 void SifWriteBackDCache(void *ptr, int size)
 {
