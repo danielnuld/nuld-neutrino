@@ -53,15 +53,27 @@ int RA_OnVblank(void) // interrupt context: no waiting
     struct ra_snap *s = (struct ra_snap *)UNCACHED_SEG(buf);
     u8 *v = (u8 *)UNCACHED_SEG(buf + RA_SNAP_HDR);
     u32 n = eec.RaCount, bytes = eec.RaBytes, off = 0, i, j;
-    s->magic = RA_SNAP_MAGIC;
+    if (seq == 0) { // the fields that never change, once (the buffer is not touched by anyone else)
+        s->magic = RA_SNAP_MAGIC;
+        s->count = n;
+        s->bytes = bytes;
+        for (i = 0; i < sizeof(s->game_id); i++)
+            s->game_id[i] = i < sizeof(eec.GameID) ? eec.GameID[i] : 0;
+    }
     s->seq = ++seq;
     s->frames = frames;
     s->dma_skip = skip;
     s->dma_fail = fail;
-    s->count = n;
-    s->bytes = bytes;
-    for (i = 0; i < sizeof(s->game_id); i++)
-        s->game_id[i] = i < sizeof(eec.GameID) ? eec.GameID[i] : 0;
+    // The D-cache is write-back: a value the game wrote may still sit in a dirty line, and RAM would hold the old
+    // one. Hit write-back (CACHE 0x1C, DHWOIN) writes such a line to RAM and keeps it in the cache; a miss does
+    // nothing. So the uncached reads below see the game's values without evicting its lines (a cached read of
+    // hundreds of addresses would empty its 8 KB D-cache every frame). Kernel mode: this runs in the VBLANK handler
+    for (i = 0; i < n; i++) {
+        u32 a = RA_WATCH_ADDR(eec.RaWatch[i]);
+        if (a >= RA_RAM_LOW && a < RA_RAM_HIGH)
+            asm volatile("cache 0x1c, 0(%0)" : : "r"(a) : "memory"); // a wider value in the next line: see below
+    }
+    asm volatile("sync.l" : : : "memory");
     for (i = 0; i < n; i++) { // uncached reads: RAM as is, without pulling the game's data through the D-cache
         u32 e = eec.RaWatch[i], a = RA_WATCH_ADDR(e), z = RA_WATCH_SIZE(e);
         if (off + z > bytes)
@@ -74,8 +86,11 @@ int RA_OnVblank(void) // interrupt context: no waiting
         } else if (z == 2 && !(a & 1)) {
             u16 x = *(volatile u16 *)UNCACHED_SEG(a);
             v[off++] = x, v[off++] = x >> 8;
-        } else // a byte, or an unaligned wider value: byte loads (an unaligned word load faults in a handler)
+        } else { // a byte, or an unaligned wider value: byte loads (an unaligned word load faults in a handler)
+            if (z > 1 && ((a ^ (a + z - 1)) & ~63)) // it crosses into the next cache line: write that back too
+                asm volatile("cache 0x1c, 0(%0)\n\tsync.l" : : "r"(a + z - 1) : "memory");
             for (j = 0; j < z; j++) v[off++] = *(volatile u8 *)UNCACHED_SEG(a + j);
+        }
     }
     s->read_cycles = ticks() - now;
     s->frame_cycles = frame_ticks;
