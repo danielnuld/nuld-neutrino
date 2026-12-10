@@ -628,6 +628,20 @@ int udprdma_recv(udprdma_socket_t *socket, void *buffer, uint32_t size, uint32_t
     }
 }
 
+/* NULD: back to a new socket's state (as udprdma_create), for a discovery after a lost link */
+void udprdma_reset(udprdma_socket_t *socket)
+{
+    if (socket == NULL) return;
+    socket->state = STATE_DISCONNECTED;
+    socket->tx_seq_nr = 0;
+    socket->tx_seq_nr_acked = 0;
+    socket->rx_seq_nr_expected = 0;
+    socket->rx_window_count = 0;
+    socket->rx_nack_sent = 0;
+    socket->rx_buffer = NULL;
+    socket->rx_hdr_buffer = NULL;
+}
+
 int udprdma_is_connected(udprdma_socket_t *socket)
 {
     if (socket == NULL) return 0;

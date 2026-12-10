@@ -238,6 +238,26 @@ static int _write_with_combined_header(udprdma_socket_t *socket, const void *req
 
 
 /*
+ * NULD: the server found again after a lost link (as at init), for up to a minute
+ */
+static int __attribute__((unused)) _reconnect(void) // (the ioman variant has no block reads)
+{
+    int i;
+
+    if (g_socket == NULL)
+        return -1;
+    for (i = 0; i < 30; i++) {
+        udprdma_reset(g_socket);
+        if (udprdma_discover(g_socket, 2000) == UDPRDMA_OK) {
+            M_PRINTF("UDPFS: reconnected\n");
+            return 0;
+        }
+    }
+    M_PRINTF("UDPFS: server lost\n");
+    return -1;
+}
+
+/*
  * Core UDPFS initialization (socket + discovery)
  */
 int udpfs_core_init(void)
@@ -651,7 +671,7 @@ int udpfs_core_bread(int32_t handle, uint64_t sector, void *buffer, uint32_t cou
     M_DEBUG("udpfs_core_bread(handle=%d, sector=%u, count=%u)\n",
         handle, (unsigned int)sector, count);
 
-    if (!udprdma_is_connected(g_socket))
+    if (!udprdma_is_connected(g_socket) && _reconnect() != 0) // NULD
         return -EIO;
 
     if (handle < 0)
@@ -671,6 +691,8 @@ int udpfs_core_bread(int32_t handle, uint64_t sector, void *buffer, uint32_t cou
         req.sector_nr_hi = (uint32_t)(sector >> 32);
 
         ret = _recv_with_result(g_socket, &req, sizeof(req), buffer, chunk * sector_size, 30000);
+        for (int tries = 0; ret < 0 && tries < 3 && _reconnect() == 0; tries++) // NULD: over the new link
+            ret = _recv_with_result(g_socket, &req, sizeof(req), buffer, chunk * sector_size, 30000);
 
         if (ret < 0) {
             M_DEBUG("udpfs: bread failed\n");
@@ -698,7 +720,7 @@ int udpfs_core_bwrite(int32_t handle, uint64_t sector, const void *buffer, uint3
     M_DEBUG("udpfs_core_bwrite(handle=%d, sector=%u, count=%u)\n",
         handle, (unsigned int)sector, count);
 
-    if (!udprdma_is_connected(g_socket))
+    if (!udprdma_is_connected(g_socket) && _reconnect() != 0) // NULD
         return -EIO;
 
     if (handle < 0)
