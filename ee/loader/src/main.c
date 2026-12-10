@@ -1177,7 +1177,8 @@ int main(int argc, char *argv[])
      */
     if (ra_path != NULL) // ORBIT phase 16b: room for the mailbox address in the agent's arguments
         for (i = 0; i < drv.mod.count; i++)
-            if (drv.mod.mod[i].args != NULL && !strcmp(drv.mod.mod[i].sFileName, "raagent.irx") &&
+            if (drv.mod.mod[i].args != NULL &&
+                (!strcmp(drv.mod.mod[i].sFileName, "raagent.irx") || !strcmp(drv.mod.mod[i].sFileName, "ranet.irx")) &&
                 drv.mod.mod[i].arg_len + 14 + 8 <= 256) {
                 strcpy(drv.mod.mod[i].args + drv.mod.mod[i].arg_len, "mbox=00000000");
                 drv.mod.mod[i].arg_len += 14;

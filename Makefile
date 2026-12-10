@@ -11,10 +11,10 @@ all: iop ee
 
 # The IOP modules, with LLVM (iop/Rules.make): $(OUT)/irx/*.irx
 IOP_MODULES = allowdvdv atad_emu bdfs cdvdfsv cdvdman_emu cdvdman_esr1 cdvdman_esr2 fakemod fhi_bd gapfill hdlfs \
-              imgdrv mc_emu ministack mx4sio patch_freemem patch_membo patch_rc_uya raagent smap udpbd usbd_null resetspu
+              imgdrv mc_emu ministack mx4sio patch_freemem patch_membo patch_rc_uya smap udpbd usbd_null resetspu
 IOP_MAKE    = $(MAKE) OUT=$(OUT) DEBUG=$(IOPCORE_DEBUG)
 
-IOP_TARGETS = $(IOP_MODULES:%=iop-%) iop-memcheck iop-dev9 iop-udpfs iop-smb iop-nfs iop-mmce iop-dvrfile
+IOP_TARGETS = $(IOP_MODULES:%=iop-%) iop-raagent iop-memcheck iop-dev9 iop-udpfs iop-smb iop-nfs iop-mmce iop-dvrfile
 
 iop: $(IOP_TARGETS)
 
@@ -26,6 +26,9 @@ iop-ilb:
 
 $(IOP_MODULES:%=iop-%): iop-%:
 	$(IOP_MAKE) -C iop/$*
+iop-raagent: # NULD: the agent on smap + ministack, and ranet with its own network
+	$(IOP_MAKE) -C iop/raagent
+	$(IOP_MAKE) -C iop/raagent RANET=1
 iop-memcheck:
 	$(IOP_MAKE) -C iop/memcheck DEBUG=1
 iop-dev9:
