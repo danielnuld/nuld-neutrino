@@ -110,15 +110,36 @@ static u32 rac_frames;
 static u32 rac_n, rac_sum, rac_max, rac_ids[8], rac_at[8], rac_unlocks; // printed by RAC_Report, not here: _print
 #endif                                                                     // from the VBLANK handler broke the kernel
 
-static u32 rac_peek(u32 addr, u32 bytes) // as the snapshot above: the game's dirty line written back, read uncached
+static int rac_in_ram(u32 addr, u32 bytes) // outside the game's RAM it reads 0, never touched: a TLB miss here, in
+{                                          // the VBLANK handler, takes the game down
+    return addr >= RA_RAM_LOW && addr + bytes <= RA_RAM_HIGH;
+}
+
+// As the snapshot above: the game's dirty lines written back (hit write-back without invalidate), then read
+// uncached. All the write-backs first and one sync.l, not one per memref
+static void rac_writeback(const rac_hdr *h)
+{
+    const rac_mem *m = (const rac_mem *)((const u8 *)h + h->off_mem);
+    for (u32 i = 0; i < h->n_mem; i++) {
+        u32 a = m[i].addr & 0x3ffffff, z = m[i].addr >> 28;
+        if (!rac_in_ram(a, z))
+            continue;
+        asm volatile("cache 0x1c, 0(%0)" : : "r"(a) : "memory");
+        if ((a ^ (a + z - 1)) & ~63)
+            asm volatile("cache 0x1c, 0(%0)" : : "r"(a + z - 1) : "memory");
+    }
+    asm volatile("sync.l" : : : "memory");
+}
+
+static u32 rac_peek(u32 addr, u32 bytes) // aligned: one load; else byte by byte (an unaligned load faults here)
 {
     u32 v = 0, i;
-    if (addr < RA_RAM_LOW || addr + bytes > RA_RAM_HIGH) // outside the game's RAM: 0, never read (a TLB miss here,
-        return 0;                                        // in the VBLANK handler, takes the game down)
-    asm volatile("cache 0x1c, 0(%0)" : : "r"(addr) : "memory");
-    if ((addr ^ (addr + bytes - 1)) & ~63)
-        asm volatile("cache 0x1c, 0(%0)" : : "r"(addr + bytes - 1) : "memory");
-    asm volatile("sync.l" : : : "memory");
+    if (!rac_in_ram(addr, bytes))
+        return 0;
+    if (bytes == 4 && !(addr & 3))
+        return *(volatile u32 *)UNCACHED_SEG(addr);
+    if (bytes == 2 && !(addr & 1))
+        return *(volatile u16 *)UNCACHED_SEG(addr);
     for (i = 0; i < bytes; i++)
         v |= (u32) * (volatile u8 *)UNCACHED_SEG(addr + i) << 8 * i;
     return v;
@@ -133,6 +154,7 @@ void RAC_OnVblank(void) // interrupt context
 #ifdef NULD_TEST
     u32 t0 = ticks(), dt;
 #endif
+    rac_writeback((const rac_hdr *)eec.RacBlob);
     n = rac_frame((const rac_hdr *)eec.RacBlob, eec.RacState, rac_peek, ids, 4);
 #ifdef NULD_TEST
     dt = ticks() - t0;
