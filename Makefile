@@ -29,6 +29,7 @@ $(IOP_MODULES:%=iop-%): iop-%:
 iop-raagent: # NULD: the agent on smap + ministack, and ranet with its own network
 	$(IOP_MAKE) -C iop/raagent
 	$(IOP_MAKE) -C iop/raagent RANET=1
+	$(IOP_MAKE) -C iop/raagent RANET=1 D9=1
 iop-memcheck:
 	$(IOP_MAKE) -C iop/memcheck DEBUG=1
 iop-dev9:

@@ -8,6 +8,7 @@
   from ps2sdk's smap, AFL-3.0) cut down; dev9 (dev9_hidden) still powers the expansion bay and moves the DMA.
 */
 
+#include <defs.h>
 #include <dev9.h>
 #include <dmacman.h>
 #include <intrman.h>
@@ -20,6 +21,110 @@
 #include "agent.h"
 
 #define SMAP_ALL_INTR (SMAP_INTR_EMAC3 | SMAP_INTR_RXEND | SMAP_INTR_TXEND | SMAP_INTR_RXDNV | SMAP_INTR_TXDNV)
+
+#ifdef RANET_DEV9
+/*
+  ranet.irx: no dev9 module either. Only for the expansion bay (CXD9611: every fat with the network adapter and
+  every slim) already powered: the launcher just used the network to ask the client, and neither its net_down nor
+  Neutrino's IOP reboot powers it off. What dev9's expbay_init and dev9_init then do (iop/dev9/src/ps2dev9.c) is
+  done here: the SSBUS timings, the DEV9 DMA channel, all SPEED interrupts off, the MAC from the EEPROM. The DMA is
+  dev9DmaTransfer without its lock: nothing else uses the device. The game's DEV9.IRX and its users stay faked by
+  fakemod (the launcher's ra.toml carries i_dev9_hidden's [[fake]] entries).
+  ponytail: an unpowered bay (or a PCMCIA CXD9566, SCPH-10000..18000) means no achievements rather than a copy of
+  dev9's power-on and SMAP self test; the launcher picks ranet_d9.irx + dev9 there
+*/
+#include <dev9regs.h>
+#undef dev9GetEEPROM   // dev9.h maps them to the module's SCE names: here they are ours
+#undef dev9DmaTransfer
+
+static int has_dvr;
+
+static int dev9_up(void)
+{
+    USE_DEV9_REGS;
+    USE_SPD_REGS;
+    int st;
+    if ((DEV9_REG(DEV9_R_REV) & 0xf0) != 0x30 || !(DEV9_REG(DEV9_R_POWER) & 0x04))
+        return -1;
+    _sw(0x51011, 0xbf801420); // SSBUS timings, as expbay_init
+    _sw(0xe01a3043, 0xbf801418);
+    _sw(0xef1a3043, 0xbf80141c);
+    has_dvr = (SPD_REG16(SPD_R_REV_3) & SPD_CAPS_DVR) != 0;
+    CpuSuspendIntr(&st);
+    dmac_set_dpcr2(dmac_get_dpcr2() | 0x80); // the DEV9 DMAC channel
+    CpuResumeIntr(st);
+    DEV9_REG(DEV9_R_1464) = 0x103 & 0x3f; // dev9_set_stat(0x103)
+    SPD_REG16(SPD_R_INTR_MASK) = 0;      // dev9IntrDisable(0xffff): we poll
+    DEV9_REG(DEV9_R_1466) = 0;
+    return 0;
+}
+
+static int dev9GetEEPROM(u16 *ee) // read_eeprom_data: the MAC address and its checksum, bit by bit
+{
+    USE_SPD_REGS;
+    int i, j, res = -1;
+    SPD_REG8(SPD_R_PIO_DIR) = 0xe0 | (has_dvr ? 7 : 1);
+    DelayThread(1);
+    SPD_REG8(SPD_R_PIO_DATA) = 0x80;
+    DelayThread(1);
+    for (i = 0; i < 2; i++) {
+        SPD_REG8(SPD_R_PIO_DATA) = 0xa0;
+        DelayThread(1);
+        SPD_REG8(SPD_R_PIO_DATA) = 0xe0;
+        DelayThread(1);
+    }
+    for (i = 0; i < 7; i++) {
+        SPD_REG8(SPD_R_PIO_DATA) = 0x80;
+        DelayThread(1);
+        SPD_REG8(SPD_R_PIO_DATA) = 0xc0;
+        DelayThread(1);
+    }
+    SPD_REG8(SPD_R_PIO_DATA) = 0xc0;
+    DelayThread(1);
+    if (!(SPD_REG8(SPD_R_PIO_DATA) & 0x10)) {
+        DelayThread(1);
+        SPD_REG8(SPD_R_PIO_DATA) = 0x80;
+        DelayThread(1);
+        for (i = 0; i < 4; i++)
+            for (ee[i] = 0, j = 15; j >= 0; j--) {
+                SPD_REG8(SPD_R_PIO_DATA) = 0xc0;
+                DelayThread(1);
+                if (SPD_REG8(SPD_R_PIO_DATA) & 0x10)
+                    ee[i] |= 1 << j;
+                SPD_REG8(SPD_R_PIO_DATA) = 0x80;
+                DelayThread(1);
+            }
+        res = 0;
+    }
+    SPD_REG8(SPD_R_PIO_DATA) = 0;
+    DelayThread(1);
+    SPD_REG8(SPD_R_PIO_DIR) = has_dvr ? 7 : 1;
+    SPD_REG8(SPD_R_PIO_DATA) = 1; // the LED off (dev9LEDCtl(0); bit 0 on a DVR model too)
+    return res;
+}
+
+static void dma_pre(int bcr, int dir);
+static void dma_post(int bcr, int dir);
+
+static int dev9DmaTransfer(int device, void *buf, int bcr, int dir) // device 1 (SMAP), no lock: the only user
+{
+    USE_SPD_REGS;
+    volatile iop_dmac_chan_t *ch = (iop_dmac_chan_t *)DEV9_DMAC_BASE;
+    int st;
+    (void)device;
+    SPD_REG16(SPD_R_DMA_CTRL) = SPD_REG16(SPD_R_REV_1) < 17 ? 1 | 0x04 : 1 | 0x06;
+    dma_pre(bcr, dir);
+    ch->madr = (u32)buf;
+    CpuSuspendIntr(&st);
+    ch->bcr = bcr;
+    ch->chcr = DMAC_CHCR_30 | DMAC_CHCR_TR | DMAC_CHCR_CO | (dir & DMAC_CHCR_DR);
+    CpuResumeIntr(st);
+    while (ch->chcr & DMAC_CHCR_TR)
+        ;
+    dma_post(bcr, dir);
+    return 0;
+}
+#endif
 
 typedef struct {
     uint8_t dst[6], src[6];
@@ -293,9 +398,15 @@ int net_init(uint32_t srv, const char *me, uint32_t payload_max)
         return -1;
 
     // smap.c smap_init without its thread and interrupts
+#ifdef RANET_DEV9
+    if (dev9_up() < 0)
+        return -1;
+#endif
     if (!(SPD_REG16(SPD_R_REV_3) & SPD_CAPS_SMAP) || SPD_REG16(SPD_R_REV_1) < 0x11)
         return -1;
+#ifndef RANET_DEV9
     dev9IntrDisable(SMAP_ALL_INTR);
+#endif
     SMAP_REG8(SMAP_R_TXFIFO_CTRL) = SMAP_TXFIFO_RESET;
     for (i = 0; i < 10 && (SMAP_REG8(SMAP_R_TXFIFO_CTRL) & SMAP_TXFIFO_RESET); i++)
         DelayThread(1000);
@@ -337,8 +448,10 @@ int net_init(uint32_t srv, const char *me, uint32_t payload_max)
     SMAP_EMAC3_SET32(SMAP_R_EMAC3_TX_THRESHOLD, (12 & SMAP_E3_TX_THRESHLD_MSK) << SMAP_E3_TX_THRESHLD_BITSFT);
     SMAP_EMAC3_SET32(SMAP_R_EMAC3_RX_WATERMARK, (16 & SMAP_E3_RX_LO_WATER_MSK) << SMAP_E3_RX_LO_WATER_BITSFT |
                                                 (128 & SMAP_E3_RX_HI_WATER_MSK) << SMAP_E3_RX_HI_WATER_BITSFT);
+#ifndef RANET_DEV9
     dev9RegisterPreDmaCb(1, &dma_pre);
     dev9RegisterPostDmaCb(1, &dma_post);
+#endif
     return 0;
 }
 
