@@ -46,8 +46,8 @@ uint32_t fhi_get_lsn()
     uint32_t lsn = (iso_size + 3) / 4;
     for (int i = 0; i < 50 && fp_fhi_read(FHI_FID_CDVD, z.in, 0, 1) != 1; i++) // NULD: up to 5 s
         DelayThread(100 * 1000);
-    if (zso_open(&z, fhi_raw, NULL)) {
-        is_zso = 1;
+    is_zso = zso_open(&z, fhi_raw, NULL); // set either way: see the commit
+    if (is_zso) {
         lsn = z.nblk;
         M_DEBUG("ZSO: %u blocks, index shift %d\n", (unsigned int)z.nblk, z.shift);
     }
