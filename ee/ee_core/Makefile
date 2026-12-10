@@ -16,7 +16,7 @@ EE_OBJS_DIR = $(OUT)/obj/ee_core$(if $(filter 1,$(EESIO_DEBUG)),.debug)
 
 OBJS = crt0.o main.o iopmgr.o loadfile.o util.o patches.o patches_asm.o asm.o ps2logo.o \
        gsm_api.o ee_exception_l2.o cheat_engine.o cheat_api.o \
-       igr.o menu.o ra.o resetspu_irx.o # NULD: In Game Reset, in-game menu, achievements
+       igr.o menu.o ra.o rac.o resetspu_irx.o # NULD: In Game Reset, in-game menu, achievements
 MINI_OBJS = syscalls.o kernel.o string.o sifrpc.o iopheap.o sbv.o iopreset.o # NULD: iopreset for the IGR
 
 EE_CC     = $(PS2MAX_LLVM_BIN)/clang

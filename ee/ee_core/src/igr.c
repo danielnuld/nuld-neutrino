@@ -111,7 +111,7 @@ static int IGR_Thread_ID = -1, IGR_Intc_ID = -1;
 #define IGR_Stack ((u8 *)0x00094000)
 extern void *_gp;
 
-int IGR_Enabled(void) { return eec.IgrExitCombo || eec.IgrOffCombo || eec.IgrMenuCombo || eec.RaMbox; } // RaMbox: phase 16b runs in this handler too
+int IGR_Enabled(void) { return eec.IgrExitCombo || eec.IgrOffCombo || eec.IgrMenuCombo || eec.RaMbox || eec.RacBlob; } // RaMbox: phase 16b runs in this handler too
 
 static int pad_stable(const u8 *b)
 {
@@ -258,6 +258,10 @@ static void IGR_Thread(void *arg)
     (void)arg;
     for (;;) { // woken by the interrupt handler: the menu (game paused), or the reboot combo
         SleepThread();
+#ifdef NULD_TEST
+        void RAC_Report(void); // ra.c: the route C prototype's cost, from a thread
+        RAC_Report();
+#endif
         if (!menu_open)
             break;
         suspend_threads();
@@ -401,7 +405,7 @@ static int IGR_Intc_Handler(int cause)
             iChangeThreadPriority(IGR_Thread_ID, 0);
             iWakeupThread(IGR_Thread_ID);
         }
-    } else if (RA_OnVblank() && !menu_open) // phase 16b: achievements telemetry, one snapshot a frame
+    } else if ((RAC_OnVblank(), RA_OnVblank()) && !menu_open) // phase 16b: achievements telemetry, one snapshot a frame
         box_want = 2, box_wait = 0;         // phase 19: an unlock to show
     ExitHandler();
     return 0;

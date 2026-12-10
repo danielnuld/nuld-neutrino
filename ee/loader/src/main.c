@@ -186,6 +186,44 @@ static void ra_read(const char *path)
     printf("ORBIT ra: %s read, %d bytes\n", path, ra_file_len);
 }
 
+// NULD route C prototype: -rac=<file>, a compiled achievement set (ee_core rac.h), read before the IOP reboot as the
+// watch list, placed after everything else in module storage with its zeroed state behind it
+#include "../../ee_core/include/rac.h"
+static const char *rac_path;
+static uint8_t *rac_file;
+static int rac_file_len;
+static void rac_read(const char *path)
+{
+    int fd = open(path, O_RDONLY), n = fd < 0 ? -1 : lseek(fd, 0, SEEK_END);
+    if (n >= (int)sizeof(rac_hdr) && n <= 256 * 1024 && (rac_file = malloc(n)) != NULL) {
+        lseek(fd, 0, SEEK_SET);
+        rac_file_len = read(fd, rac_file, n);
+    }
+    if (fd >= 0)
+        close(fd);
+    printf("NULD rac: %s read, %d bytes\n", path, rac_file_len);
+}
+
+static uint8_t *rac_place(uint8_t *end)
+{
+    const rac_hdr *h = (const rac_hdr *)rac_file;
+    uint8_t *blob = (uint8_t *)(((uint32_t)end + 63) & ~63), *state;
+    if (rac_file == NULL || rac_file_len < (int)sizeof(*h) || h->magic != RAC_MAGIC)
+        return end;
+    state = (uint8_t *)(((uint32_t)blob + rac_file_len + 63) & ~63);
+    if ((uint32_t)(state + rac_state_size(h)) > 0x100000) { // the game's ELF starts there
+        printf("NULD rac: no room (%d + %u bytes from %p)\n", rac_file_len, (unsigned)rac_state_size(h), blob);
+        return end;
+    }
+    memcpy(blob, rac_file, rac_file_len);
+    memset(state, 0, rac_state_size(h));
+    sys.eecore.RacBlob = blob;
+    sys.eecore.RacState = state;
+    printf("NULD rac: %u achievements, %u conditions at %p, state %u bytes at %p\n", (unsigned)h->n_ach,
+           (unsigned)h->n_cond, blob, (unsigned)rac_state_size(h), state);
+    return state + rac_state_size(h);
+}
+
 // ORBIT phase 16b: place the watch list at end, the mailbox and snapshot buffer past the module checksum, and write
 // the mailbox address into the agent's "mbox=00000000" argument. Returns the new end of module storage.
 static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
@@ -287,6 +325,8 @@ static int parse_cmdline_args(int argc, char *argv[], int *out_iELFArgcStart)
             igr_off = strtoul(&argv[i][8], NULL, 0);
         else if (!strncmp(argv[i], "-igrexit=", 9))
             igr_path = &argv[i][9];
+        else if (!strncmp(argv[i], "-rac=", 5)) // NULD route C prototype
+            rac_path = &argv[i][5];
         else if (!strncmp(argv[i], "-ra=", 4)) // ORBIT phase 16b
             ra_path = &argv[i][4];
         else if (!strncmp(argv[i], "-igrlang=", 9)) // ORBIT phase 18
@@ -806,6 +846,8 @@ int main(int argc, char *argv[])
 
     if (ra_path != NULL) // ORBIT phase 17: before the IOP reboot, while mass0: is still mounted
         ra_read(ra_path);
+    if (rac_path != NULL) // NULD route C prototype, as the watch list
+        rac_read(rac_path);
     mod_ee_core.sFileName = sys.eecore_elf;
     if (module_load(&mod_ee_core) < 0) {
         printf("ERROR: failed to load ee_core\n");
@@ -1209,6 +1251,8 @@ int main(int argc, char *argv[])
 
     if (ra_path != NULL) // ORBIT phase 16b
         irxptr_end = ra_place(ra_path, irxtable, irxptr_end);
+    if (rac_path != NULL) // NULD route C prototype
+        irxptr_end = rac_place(irxptr_end);
     sys.eecore.IgrLang = igr_lang; // ORBIT phase 18 (the menu's save buffer stays in ee_core: #12)
 
     // Add simple checksum over the module data

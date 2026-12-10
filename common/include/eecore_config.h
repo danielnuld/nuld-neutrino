@@ -84,6 +84,9 @@ struct ee_core_data
     uint32_t RaTitleCount;
     // ORBIT phase 18: the in-game menu's language
     uint8_t IgrLang; // 0 Spanish, 1 English, 2 Portuguese
+    // NULD route C prototype: a compiled achievement set (rac.h) and its state, in module storage; NULL = off
+    uint8_t *RacBlob;
+    uint8_t *RacState;
 } __attribute__((packed, aligned(4)));
 
 #define EEC_RA_TITLE 32 // NULD phase 19: one notice title in the watch list's tail

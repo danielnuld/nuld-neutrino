@@ -1,0 +1,63 @@
+/*
+  rac.h - RetroAchievements evaluated on the console (route C prototype): a compiled set (tools/rac/racc.c, from
+  rcheevos' own parser) run every frame by rac.c. The semantics are rcheevos' rc_test_trigger / rc_test_condset
+  (rcheevos MIT) for the subset the compiler accepts: direct memory, delta and prior operands, every unsigned size
+  but the floats, = != < <= > >=, hit targets, PauseIf, ResetIf, AndNext, Measured / Trigger (as plain conditions:
+  only the unlock matters here) and alt groups. An achievement needing more is left out by the compiler.
+
+  The blob is little-endian and 4-byte aligned; its state (memref values, hit counts, trigger states) is a second
+  block, rac_state_size() bytes, zeroed before the first frame.
+*/
+#ifndef RAC_H
+#define RAC_H
+
+#include <stdint.h>
+
+#define RAC_MAGIC 0x31434152 // "RAC1"
+
+// an operand: kind in bits 0-1, size (RAC_S_*) in bits 2-7
+enum { RAC_K_MEM, RAC_K_DELTA, RAC_K_PRIOR, RAC_K_CONST };
+enum { RAC_S_8, RAC_S_16, RAC_S_24, RAC_S_32, RAC_S_BIT0, RAC_S_BIT7 = RAC_S_BIT0 + 7, RAC_S_LOW, RAC_S_HIGH,
+       RAC_S_BITCOUNT };
+// condition types (rcheevos' order of evaluation is kept by the compiler: pause, reset, hit target, measured, other)
+enum { RAC_C_STANDARD, RAC_C_PAUSE_IF, RAC_C_RESET_IF, RAC_C_AND_NEXT };
+enum { RAC_EQ, RAC_NE, RAC_LT, RAC_LE, RAC_GT, RAC_GE };
+
+typedef struct {
+    uint32_t magic, n_mem, n_cond, n_set, n_ach;
+    uint32_t off_mem, off_cond, off_set, off_ach; // from the blob's start
+} rac_hdr;
+
+typedef struct {
+    uint32_t addr; // bits 0-25 the address, bits 28-31 the bytes read (1, 2, 3, 4)
+} rac_mem;
+
+typedef struct {
+    uint8_t type, op, o1, o2; // o: kind | size << 2
+    uint32_t a, b;            // memref index or constant, per operand
+    uint32_t hits;            // required hits, 0 = none
+} rac_cond;
+
+typedef struct {
+    uint8_t n_pause, n_reset, n_hit, n_meas;
+    uint16_t n_other, first; // first condition
+} rac_set;
+
+typedef struct {
+    uint32_t id;
+    uint16_t first_set;
+    uint8_t n_set, has_core; // has_core: set first_set is the core, the rest alts
+} rac_ach;
+
+// the state: memref values (8 bytes each), a changed byte per memref (rounded to 4), hits (4 per condition), a
+// byte per achievement
+static inline uint32_t rac_state_size(const rac_hdr *h)
+{
+    return 8 * h->n_mem + ((h->n_mem + 3) & ~3) + 4 * h->n_cond + h->n_ach;
+}
+// one frame: reads the memory through peek(addr, bytes) (little-endian), returns how many achievements unlocked
+// this frame and puts up to max of their ids in out
+typedef uint32_t (*rac_peek_fn)(uint32_t addr, uint32_t bytes);
+int rac_frame(const rac_hdr *h, void *state, rac_peek_fn peek, uint32_t *out, int max);
+
+#endif

@@ -27,4 +27,6 @@ int Box_Drawable(void); // menu.c: the GS is idle, an image can go in now (else 
 int RA_OnVblank(void); // ra.c (phase 16b): one telemetry snapshot, from the VBLANK handler; 1 = a new unlock
 extern u32 ra_note_id, ra_note_points; // ra.c: the unlock RA_OnVblank reported
 
+void RAC_OnVblank(void); // ra.c: NULD route C prototype
+
 #endif

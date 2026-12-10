@@ -101,3 +101,61 @@ int RA_OnVblank(void) // interrupt context: no waiting
         fail++;
     return 0;
 }
+
+// ---- NULD route C prototype: the achievements evaluated here, on the EE (rac.h), timed with COP0 Count ----
+#include "rac.h"
+
+static u32 rac_frames;
+#ifdef NULD_TEST
+static u32 rac_n, rac_sum, rac_max, rac_ids[8], rac_at[8], rac_unlocks; // printed by RAC_Report, not here: _print
+#endif                                                                     // from the VBLANK handler broke the kernel
+
+static u32 rac_peek(u32 addr, u32 bytes) // as the snapshot above: the game's dirty line written back, read uncached
+{
+    u32 v = 0, i;
+    if (addr < RA_RAM_LOW || addr + bytes > RA_RAM_HIGH) // outside the game's RAM: 0, never read (a TLB miss here,
+        return 0;                                        // in the VBLANK handler, takes the game down)
+    asm volatile("cache 0x1c, 0(%0)" : : "r"(addr) : "memory");
+    if ((addr ^ (addr + bytes - 1)) & ~63)
+        asm volatile("cache 0x1c, 0(%0)" : : "r"(addr + bytes - 1) : "memory");
+    asm volatile("sync.l" : : : "memory");
+    for (i = 0; i < bytes; i++)
+        v |= (u32) * (volatile u8 *)UNCACHED_SEG(addr + i) << 8 * i;
+    return v;
+}
+
+void RAC_OnVblank(void) // interrupt context
+{
+    u32 ids[4];
+    int n;
+    if (eec.RacBlob == NULL || ++rac_frames <= RA_START_DELAY)
+        return;
+#ifdef NULD_TEST
+    u32 t0 = ticks(), dt;
+#endif
+    n = rac_frame((const rac_hdr *)eec.RacBlob, eec.RacState, rac_peek, ids, 4);
+#ifdef NULD_TEST
+    dt = ticks() - t0;
+    rac_sum += dt, rac_n++;
+    if (dt > rac_max)
+        rac_max = dt;
+    for (int i = 0; i < n && i < 4; i++, rac_unlocks++)
+        if (rac_unlocks < 8)
+            rac_ids[rac_unlocks] = ids[i], rac_at[rac_unlocks] = rac_frames;
+#else
+    (void)n;
+#endif
+}
+
+#ifdef NULD_TEST
+void RAC_Report(void) // a thread (the IGR's): the cost so far (COP0 Count runs at the EE clock, 294.912 MHz)
+{
+    if (eec.RacBlob == NULL || rac_n == 0)
+        return;
+    const rac_hdr *h = (const rac_hdr *)eec.RacBlob;
+    _print("NULD_TEST rac: %u achievements, %u conditions, %u memrefs: %u frames, avg %u us, max %u us, %u unlocks\n",
+           h->n_ach, h->n_cond, h->n_mem, rac_n, rac_sum / rac_n / 295, rac_max / 295, rac_unlocks);
+    for (u32 i = 0; i < rac_unlocks && i < 8; i++)
+        _print("NULD_TEST rac: unlocked %u at frame %u\n", rac_ids[i], rac_at[i]);
+}
+#endif
