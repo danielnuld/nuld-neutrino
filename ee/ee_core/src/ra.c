@@ -115,27 +115,36 @@ static int rac_in_ram(u32 addr, u32 bytes) // outside the game's RAM it reads 0,
     return addr >= RA_RAM_LOW && addr + bytes <= RA_RAM_HIGH;
 }
 
-// As the snapshot above: the game's dirty lines written back (hit write-back without invalidate), then read
-// uncached. All the write-backs first and one sync.l, not one per memref
+static void rac_wb(u32 a, u32 z) // the line(s) of z bytes at a: hit write-back without invalidate
+{
+    asm volatile("cache 0x1c, 0(%0)" : : "r"(a) : "memory");
+    if ((a ^ (a + z - 1)) & ~63)
+        asm volatile("cache 0x1c, 0(%0)" : : "r"(a + z - 1) : "memory");
+}
+
+// As the snapshot above: the game's dirty lines written back, then read uncached. The table's addresses all first
+// and one sync.l, not one per memref; an address known only this frame (AddAddress) does its own
 static void rac_writeback(const rac_hdr *h)
 {
     const rac_mem *m = (const rac_mem *)((const u8 *)h + h->off_mem);
     for (u32 i = 0; i < h->n_mem; i++) {
-        u32 a = m[i].addr & 0x3ffffff, z = m[i].addr >> 28;
-        if (!rac_in_ram(a, z))
-            continue;
-        asm volatile("cache 0x1c, 0(%0)" : : "r"(a) : "memory");
-        if ((a ^ (a + z - 1)) & ~63)
-            asm volatile("cache 0x1c, 0(%0)" : : "r"(a + z - 1) : "memory");
+        u32 a = m[i].a & 0x3ffffff, z = m[i].a >> 28;
+        if ((m[i].op & 15) == RAC_M_READ && rac_in_ram(a, z))
+            rac_wb(a, z);
     }
     asm volatile("sync.l" : : : "memory");
 }
 
 static u32 rac_peek(u32 addr, u32 bytes) // aligned: one load; else byte by byte (an unaligned load faults here)
 {
-    u32 v = 0, i;
+    u32 v = 0, i, indirect = bytes & RAC_PEEK_INDIRECT;
+    bytes &= ~RAC_PEEK_INDIRECT;
     if (!rac_in_ram(addr, bytes))
         return 0;
+    if (indirect) {
+        rac_wb(addr, bytes);
+        asm volatile("sync.l" : : : "memory");
+    }
     if (bytes == 4 && !(addr & 3))
         return *(volatile u32 *)UNCACHED_SEG(addr);
     if (bytes == 2 && !(addr & 1))

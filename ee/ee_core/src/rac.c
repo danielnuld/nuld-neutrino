@@ -178,8 +178,22 @@ int rac_frame(const rac_hdr *h, void *st, rac_peek_fn peek, uint32_t *out, int m
     const rac_ach *a = (const rac_ach *)((const uint8_t *)h + h->off_ach);
     uint8_t *trig = TRIG(h, st);
     int n = 0;
-    for (uint32_t i = 0; i < h->n_mem; i++) { // rc_update_memref_value
-        uint32_t v = peek(m[i].addr & 0x3ffffff, m[i].addr >> 28);
+    for (uint32_t i = 0; i < h->n_mem; i++) { // rc_update_memref_values: a derived one after what it derives from
+        uint32_t v, p, q;
+        if ((m[i].op & 15) == RAC_M_READ)
+            v = peek(m[i].a & 0x3ffffff, m[i].a >> 28);
+        else { // rc_get_modified_memref_value, unsigned
+            p = operand(h, st, m[i].o1, m[i].a), q = operand(h, st, m[i].o2, m[i].b);
+            switch (m[i].op & 15) {
+                case RAC_M_ADD: v = p + q; break;
+                case RAC_M_SUB: v = p - q; break;
+                case RAC_M_SUB_PARENT: v = q - p; break;
+                case RAC_M_AND: v = p & q; break;
+                case RAC_M_XOR: v = p ^ q; break;
+                case RAC_M_MULT: v = p * q; break;
+                default: v = peek(p + q, (m[i].op >> 4) | RAC_PEEK_INDIRECT); break; // AddAddress
+            }
+        }
         mem_state *ms = &MEMS(h, st)[i];
         uint8_t now = v != ms->value;
         CHG(h, st)[i] = now | (CHG(h, st)[i] & 1) << 1;

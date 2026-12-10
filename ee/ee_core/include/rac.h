@@ -28,9 +28,15 @@ typedef struct {
     uint32_t off_mem, off_cond, off_set, off_ach, off_ref; // from the blob's start
 } rac_hdr;
 
+// a memref: read from memory, or derived from earlier memrefs as rcheevos' rc_modified_memref_t (AddSource,
+// SubSource, AddAddress and their arithmetic), each with its value, prior and changed bit
+enum { RAC_M_READ, RAC_M_ADD, RAC_M_SUB, RAC_M_SUB_PARENT, RAC_M_AND, RAC_M_XOR, RAC_M_MULT, RAC_M_INDIRECT };
 typedef struct {
-    uint32_t addr; // bits 0-25 the address, bits 28-31 the bytes read (1, 2, 3, 4)
+    uint32_t a, b;       // RAC_M_READ: a = address | bytes << 28; else the parent's and the modifier's index or constant
+    uint8_t op, o1, o2;  // op: RAC_M_* | bytes << 4 (RAC_M_INDIRECT: the bytes read at parent + modifier)
+    uint8_t pad;
 } rac_mem;
+#define RAC_PEEK_INDIRECT 0x80 // in rac_peek_fn's bytes: an address computed this frame (not in the memref table)
 
 typedef struct {
     uint8_t type, op, o1, o2; // o: kind | size << 2
