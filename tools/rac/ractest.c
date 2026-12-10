@@ -27,7 +27,8 @@ static uint32_t mem_rc[MAXM]; // rcheevos memref sizes, to match a memref to its
 static rac_cond cond[MAXC];
 static rac_set set[MAXS];
 static rac_ach ach[MAXA];
-static uint32_t n_mem, n_cond, n_set, n_ach;
+static uint32_t n_mem, n_cond, n_set, n_ach, n_ref;
+static uint16_t ref[MAXC]; // per achievement, the memrefs it reads
 static uint32_t consts[MAXC], n_consts;
 
 static int memref_index(const rc_memref_t *m) // a memref per (address, read size)
@@ -123,6 +124,18 @@ static int compile(uint32_t id, const char *memaddr) // 0 = in, -1 = not support
         return -1;
     }
     a->n_set = n_set - a->first_set;
+    a->first_ref = n_ref, a->n_ref = 0;
+    for (uint32_t i = c0; i < n_cond; i++) // the memrefs it reads, each once
+        for (int o = 0; o < 2; o++) {
+            uint8_t code = o ? cond[i].o2 : cond[i].o1;
+            uint32_t idx = o ? cond[i].b : cond[i].a, k;
+            if ((code & 3) == RAC_K_CONST)
+                continue;
+            for (k = a->first_ref; k < n_ref && ref[k] != idx; k++)
+                ;
+            if (k == n_ref)
+                ref[n_ref++] = idx, a->n_ref++;
+        }
     n_ach++;
     return 0;
 }
@@ -192,11 +205,12 @@ int main(int argc, char **argv)
             in_rac[id % (MAXA + 1)] = 1, rc_runtime_activate_achievement(rt, id, synth[i], NULL, 0);
     }
     uint32_t off = sizeof(rac_hdr), size;
-    rac_hdr h = {RAC_MAGIC, n_mem, n_cond, n_set, n_ach};
+    rac_hdr h = {RAC_MAGIC, n_mem, n_cond, n_set, n_ach, n_ref};
     h.off_mem = off, off += n_mem * sizeof(rac_mem);
     h.off_cond = off, off += n_cond * sizeof(rac_cond);
     h.off_set = off, off += n_set * sizeof(rac_set);
     h.off_ach = off, off += n_ach * sizeof(rac_ach);
+    h.off_ref = off, off += (n_ref * 2 + 3) & ~3;
     size = off;
     uint8_t *blob = calloc(1, size);
     memcpy(blob, &h, sizeof(h));
@@ -204,6 +218,7 @@ int main(int argc, char **argv)
     memcpy(blob + h.off_cond, cond, n_cond * sizeof(rac_cond));
     memcpy(blob + h.off_set, set, n_set * sizeof(rac_set));
     memcpy(blob + h.off_ach, ach, n_ach * sizeof(rac_ach));
+    memcpy(blob + h.off_ref, ref, n_ref * 2);
     void *state = calloc(1, rac_state_size((rac_hdr *)blob));
     printf("%s: %u of %u achievements compiled, %u memrefs, %u conditions, %u groups: blob %u bytes + state %u\n",
            argv[1], n_ach, total, n_mem, n_cond, n_set, size, rac_state_size((rac_hdr *)blob));

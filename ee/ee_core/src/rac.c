@@ -2,22 +2,29 @@
   rac.c - the console-side achievement evaluator (route C prototype, rac.h). A port of rcheevos' rc_test_trigger,
   rc_test_condset, rc_condset_evaluate_* and rc_update_memref_value (MIT) to the compiled form, for the subset
   racc.c accepts. Pure: memory comes through a callback, so the same file runs in ee_core and in tools/rac.
+
+  Skipping: evaluating an achievement is a function of its state and of the values it reads. When the last
+  evaluation left its state as it was (for a hit count without target only 0 or not matters, not its value) and
+  none of its memrefs changed this frame or the one before (the delta reads the latter), this frame would leave it
+  as it is too, so it is not run.
 */
 #include "rac.h"
 
 enum { ST_WAITING, ST_ACTIVE, ST_TRIGGERED };
+#define T_HAS_HITS 0x10
+#define T_STABLE   0x20
 
 typedef struct {
     uint32_t value, prior;
 } mem_state;
 
 #define MEMS(h, st)  ((mem_state *)(st))
-#define CHG(h, st)   ((uint8_t *)(st) + 8 * (h)->n_mem)                   // a byte per memref: changed this frame
+#define CHG(h, st)   ((uint8_t *)(st) + 8 * (h)->n_mem)                   // bit 0 changed now, bit 1 the frame before
 #define HITS(h, st)  ((uint32_t *)((uint8_t *)(st) + 8 * (h)->n_mem + (((h)->n_mem + 3) & ~3)))
-#define TRIG(h, st)  ((uint8_t *)(HITS(h, st) + (h)->n_cond))           // state | has_hits << 4, per achievement
+#define TRIG(h, st)  ((uint8_t *)(HITS(h, st) + (h)->n_cond))           // state | T_HAS_HITS | T_STABLE
 
 typedef struct {
-    uint8_t is_true, is_paused, was_reset, has_hits, and_next, stop;
+    uint8_t is_true, is_paused, was_reset, has_hits, and_next, stop, dirty; // dirty: the state changed
 } eval;
 
 static const uint8_t bits4[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
@@ -32,7 +39,7 @@ static uint32_t operand(const rac_hdr *h, void *st, uint8_t o, uint32_t a)
             v = MEMS(h, st)[a].value;
             break;
         case RAC_K_DELTA: // the value the frame before: the prior one if it changed this frame
-            v = CHG(h, st)[a] ? MEMS(h, st)[a].prior : MEMS(h, st)[a].value;
+            v = (CHG(h, st)[a] & 1) ? MEMS(h, st)[a].prior : MEMS(h, st)[a].value;
             break;
         default:
             v = MEMS(h, st)[a].prior;
@@ -85,13 +92,13 @@ static void conditions(const rac_hdr *h, void *st, uint32_t first, uint32_t n, e
     const rac_cond *c = (const rac_cond *)((const uint8_t *)h + h->off_cond) + first;
     uint32_t *hits = HITS(h, st) + first;
     for (uint32_t i = 0; i < n; i++, c++, hits++) {
-        int v;
+        uint32_t old = *hits;
         switch (c->type) {
             case RAC_C_AND_NEXT:
                 e->and_next = condition(h, st, c, hits, e);
                 break;
             case RAC_C_PAUSE_IF:
-                if ((v = condition(h, st, c, hits, e)))
+                if (condition(h, st, c, hits, e))
                     e->is_paused = 1, e->is_true = 0, e->stop = 1;
                 else if (c->hits == 0)
                     *hits = 0;
@@ -104,9 +111,18 @@ static void conditions(const rac_hdr *h, void *st, uint32_t first, uint32_t n, e
                 e->is_true &= condition(h, st, c, hits, e);
                 break;
         }
+        if (c->hits ? *hits != old : (*hits != 0) != (old != 0)) // a count without target: only 0 or not matters
+            e->dirty = 1;
         if (e->stop && short_circuit)
             break;
     }
+}
+
+static void zero_hits(uint32_t *hits, uint32_t n, eval *e)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if (hits[i])
+            hits[i] = 0, e->dirty = 1;
 }
 
 // rc_test_condset with can_short_circuit 0, as rc_runtime runs it
@@ -131,8 +147,7 @@ static int condset(const rac_hdr *h, void *st, const rac_set *s, eval *e)
     }
     if (s->n_meas) {
         if (e->was_reset)
-            for (uint32_t i = 0; i < s->n_meas; i++)
-                HITS(h, st)[at + i] = 0;
+            zero_hits(HITS(h, st) + at, s->n_meas, e);
         conditions(h, st, at, s->n_meas, e, 0);
         at += s->n_meas;
     }
@@ -141,12 +156,20 @@ static int condset(const rac_hdr *h, void *st, const rac_set *s, eval *e)
     return e->is_true;
 }
 
-static void reset_hits(const rac_hdr *h, void *st, const rac_ach *a)
+static void reset_hits(const rac_hdr *h, void *st, const rac_ach *a, eval *e)
 {
     const rac_set *s = (const rac_set *)((const uint8_t *)h + h->off_set) + a->first_set;
     for (int k = 0; k < a->n_set; k++, s++)
-        for (uint32_t i = 0; i < (uint32_t)s->n_pause + s->n_reset + s->n_hit + s->n_meas + s->n_other; i++)
-            HITS(h, st)[s->first + i] = 0;
+        zero_hits(HITS(h, st) + s->first, (uint32_t)s->n_pause + s->n_reset + s->n_hit + s->n_meas + s->n_other, e);
+}
+
+static int quiet(const rac_hdr *h, void *st, const rac_ach *a) // none of its memrefs changed, now or the frame before
+{
+    const uint16_t *r = (const uint16_t *)((const uint8_t *)h + h->off_ref) + a->first_ref;
+    for (uint32_t i = 0; i < a->n_ref; i++)
+        if (CHG(h, st)[r[i]] & 3)
+            return 0;
+    return 1;
 }
 
 int rac_frame(const rac_hdr *h, void *st, rac_peek_fn peek, uint32_t *out, int max)
@@ -158,46 +181,41 @@ int rac_frame(const rac_hdr *h, void *st, rac_peek_fn peek, uint32_t *out, int m
     for (uint32_t i = 0; i < h->n_mem; i++) { // rc_update_memref_value
         uint32_t v = peek(m[i].addr & 0x3ffffff, m[i].addr >> 28);
         mem_state *ms = &MEMS(h, st)[i];
-        if ((CHG(h, st)[i] = v != ms->value))
+        uint8_t now = v != ms->value;
+        CHG(h, st)[i] = now | (CHG(h, st)[i] & 1) << 1;
+        if (now)
             ms->prior = ms->value, ms->value = v;
     }
     for (uint32_t k = 0; k < h->n_ach; k++, a++) { // rc_test_trigger
-        uint8_t state = trig[k] & 15, has_hits = trig[k] >> 4;
-        if (state == ST_TRIGGERED)
+        uint8_t old = trig[k], state = old & 15, nt;
+        if (state == ST_TRIGGERED || ((old & T_STABLE) && quiet(h, st, a)))
             continue;
         eval e = {0};
         const rac_set *s = (const rac_set *)((const uint8_t *)h + h->off_set) + a->first_set;
-        int ret = 1, is_paused = 0, j = 0;
+        int ret = 1, j = 0;
         if (a->has_core)
-            ret = condset(h, st, s, &e), is_paused = e.is_paused, j = 1;
-        if (j < a->n_set) {
-            int sub = 0, sub_paused = 1;
+            ret = condset(h, st, s, &e), j = 1;
+        if (j < a->n_set) { // PAUSED / PRIMED / ACTIVE are all "not waiting" here: no need for the paused state
+            int sub = 0;
             for (; j < a->n_set; j++)
-                sub |= condset(h, st, s + j, &e), sub_paused &= e.is_paused;
+                sub |= condset(h, st, s + j, &e);
             ret &= sub;
-            is_paused |= sub_paused;
         }
-        (void)is_paused; // PAUSED / PRIMED / ACTIVE are all "not waiting" here
         if (e.was_reset) {
-            reset_hits(h, st, a);
-            if (has_hits) { // hits were cleared: the state stays (WAITING stays WAITING)
-                trig[k] = state;
-                continue;
-            }
-            e.has_hits = 0;
+            reset_hits(h, st, a, &e);
+            nt = (old & T_HAS_HITS) ? state : ST_ACTIVE; // hits were cleared: the state stays (WAITING stays)
+        } else if (ret && state == ST_WAITING) { // rc_reset_trigger: true while still waiting does not count
+            reset_hits(h, st, a, &e);
+            nt = ST_WAITING;
         } else if (ret) {
-            if (state == ST_WAITING) { // rc_reset_trigger: true while still waiting does not count
-                reset_hits(h, st, a);
-                trig[k] = ST_WAITING;
-                continue;
-            }
             trig[k] = ST_TRIGGERED;
             if (n < max)
                 out[n] = a->id;
             n++;
             continue;
-        }
-        trig[k] = ST_ACTIVE | (e.has_hits ? 0x10 : 0);
+        } else
+            nt = ST_ACTIVE | (e.has_hits ? T_HAS_HITS : 0);
+        trig[k] = nt | (!e.dirty && nt == (old & ~T_STABLE) ? T_STABLE : 0);
     }
     return n;
 }

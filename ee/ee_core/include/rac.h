@@ -24,8 +24,8 @@ enum { RAC_C_STANDARD, RAC_C_PAUSE_IF, RAC_C_RESET_IF, RAC_C_AND_NEXT };
 enum { RAC_EQ, RAC_NE, RAC_LT, RAC_LE, RAC_GT, RAC_GE };
 
 typedef struct {
-    uint32_t magic, n_mem, n_cond, n_set, n_ach;
-    uint32_t off_mem, off_cond, off_set, off_ach; // from the blob's start
+    uint32_t magic, n_mem, n_cond, n_set, n_ach, n_ref;
+    uint32_t off_mem, off_cond, off_set, off_ach, off_ref; // from the blob's start
 } rac_hdr;
 
 typedef struct {
@@ -46,11 +46,12 @@ typedef struct {
 typedef struct {
     uint32_t id;
     uint16_t first_set;
-    uint8_t n_set, has_core; // has_core: set first_set is the core, the rest alts
+    uint8_t n_set, has_core;   // has_core: set first_set is the core, the rest alts
+    uint16_t first_ref, n_ref; // the memrefs it reads (uint16_t indexes at off_ref): unchanged, it may be skipped
 } rac_ach;
 
-// the state: memref values (8 bytes each), a changed byte per memref (rounded to 4), hits (4 per condition), a
-// byte per achievement
+// the state: memref values (8 bytes each), a byte per memref (bit 0 changed this frame, bit 1 the frame before;
+// rounded to 4), hits (4 per condition), a byte per achievement (state, has_hits, stable)
 static inline uint32_t rac_state_size(const rac_hdr *h)
 {
     return 8 * h->n_mem + ((h->n_mem + 3) & ~3) + 4 * h->n_cond + h->n_ach;
