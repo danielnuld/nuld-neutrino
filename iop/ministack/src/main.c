@@ -41,7 +41,7 @@ static uint32_t parse_ip(const char *sIP)
 
 int _start(int argc, char *argv[])
 {
-    int i;
+    int i, tty = 1;
 
     /* Register RX callback with the smap driver, pre-reading 44 bytes (ETH+IP+UDP + app hdr) */
     smap_register_rx_callback(handle_rx_eth, 44);
@@ -53,10 +53,15 @@ int _start(int argc, char *argv[])
             uint32_t ip = parse_ip(&argv[i][3]);
             if (ip != 0)
                 ms_ip_set_ip(ip);
+        } else if (!strcmp(argv[i], "notty")) {
+            tty = 0;
         }
     }
 
-    udptty_init();
+    // "notty": keep the IOP's tty as it is. udptty sends every printf (the game's too) as a UDP broadcast to port
+    // 18194, and a write waits for the link while it is down
+    if (tty)
+        udptty_init();
 
     if (RegisterLibraryEntries(&_exp_mstack) != 0) {
         M_DEBUG("module already loaded\n");
