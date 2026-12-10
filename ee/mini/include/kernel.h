@@ -71,13 +71,14 @@ int _iDisableDmac(int channel);
 #define iDisableIntc _iDisableIntc // from a handler: interrupts are already off
 #define iDisableDmac _iDisableDmac
 void ResetEE(u32 init_bitfield);
+void iResetEE(u32 init_bitfield); // NULD: from an interrupt handler
 void Exit(int code) __attribute__((noreturn));
 int _InitTLB(void);
 // ponytail: the BIOS's own TLB reset; kernels 1.00/1.01 (SCPH-10000/15000) lack it, ps2sdk patches one in
 #define InitTLB() ((void)_InitTLB())
 #define INTC_SBUS 1
 #define iWakeupThread _iWakeupThread // from a handler, never on the running thread (SCE's hack not needed)
-#define ExitHandler() __asm__ __volatile__("sync\n\tei")
+#define ExitHandler() __asm__ __volatile__("sync\n\tei" : : : "memory") // stores before it stay before it
 
 // Interrupts: DIntr returns if they were enabled
 int DIntr(void);

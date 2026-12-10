@@ -189,11 +189,8 @@ static void game_resume(void) // the IGR thread, in reverse order
             ResumeThread(i);
 }
 
-static void iResetEE(u32 init_bitfield) // ResetEE from an interrupt handler: syscall -1 (OPL asm.S)
-{
-    __asm__ __volatile__("move $4, %0\n li $3, -1\n syscall\n nop\n" ::"r"(init_bitfield) : "$4", "$3", "memory"); // $a0, $v1
-}
-
+// iResetEE: ResetEE from an interrupt handler, syscall -1 (OPL asm.S): a stub in ee/mini syscalls.S, not inline asm
+// that would have to name every register the kernel may change
 // Called from the interrupt handler, so it needs neither the SIF nor the IGR thread. S-command 0x0F with no
 // parameter, as cdvdman's sceCdPowerOff (a stray parameter byte makes the mechacon reject it)
 static void power_off(void)
@@ -412,7 +409,7 @@ static void Set_libpad_Params(void *addr)
 
 static void Install_IGR(void)
 {
-    ee_thread_t t;
+    ee_thread_t t = {0}; // attr and option too: CreateThread reads the whole struct
     power_button.press = power_button.vb_count = 0;
     pad.pad_buf = NULL;
     pad.vb_count = 0;

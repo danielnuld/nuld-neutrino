@@ -4,6 +4,7 @@
 #define SYSCALLNR_H
 
 #define __NR_ResetEE          0x01 // NULD
+#define __NR_iResetEE         (-0x01) // NULD
 #define __NR_SetGsCrt         0x02
 #define __NR_Exit             0x04 // NULD
 #define __NR_LoadExecPS2      0x06

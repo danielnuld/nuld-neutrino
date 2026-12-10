@@ -37,6 +37,7 @@
     SYSCALL _iDisableIntc, __NR__iDisableIntc
     SYSCALL _iDisableDmac, __NR__iDisableDmac
     SYSCALL ResetEE, __NR_ResetEE
+    SYSCALL iResetEE, __NR_iResetEE
     SYSCALL Exit, __NR_Exit
     SYSCALL _InitTLB, __NR__InitTLB
     SYSCALL CreateSema, __NR_CreateSema
