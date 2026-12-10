@@ -217,8 +217,8 @@ static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
     memset(mbox, 0, 64 + RA_SNAP_TOTAL_FOR(h->bytes));
     for (i = 0; i < (uint32_t)tab->count; i++) {
         char *a = (char *)tab->modules[i].args;
-        for (k = 0; a != NULL && k + 13 <= (int)tab->modules[i].arg_len; k++)
-            if (!memcmp(a + k, "mbox=00000000", 13))
+        for (k = 0; a != NULL && k + 7 <= (int)tab->modules[i].arg_len; k++) // each placeholder within the args
+            if (k + 13 <= (int)tab->modules[i].arg_len && !memcmp(a + k, "mbox=00000000", 13))
                 for (d = 0; d < 8; d++)
                     a[k + 5 + d] = "0123456789abcdef"[((uint32_t)mbox >> (28 - 4 * d)) & 15];
             else if (!memcmp(a + k, "nb=0000", 7)) // NULD: the agent sizes its buffers to the list's values
