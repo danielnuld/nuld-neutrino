@@ -15,7 +15,9 @@
 
 // 1 = when no DISPFB was captured, draw into Black's frame (FBP 0, 640 wide, CT16S). Only for PCSX2, which has no
 // data breakpoints: tools/build_neutrino.sh sets it with MENU_TEST=1. In a real game a guess could hit its textures
+#ifndef MENU_TEST // NULD_TEST builds set it (ee_core Makefile)
 #define MENU_TEST 0
+#endif
 
 void GSM_GetDisplay(u64 out[6]); // gsm_api.c (patch_neutrino.py step 5)
 

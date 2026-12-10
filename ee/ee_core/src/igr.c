@@ -266,6 +266,9 @@ static void IGR_Thread(void *arg)
             Notice_Run(ra_note_id, ra_note_points);
         else
             item = Menu_Run();
+#ifdef NULD_TEST
+        _print("NULD_TEST menu %d closed: item %d\n", menu_open, item);
+#endif
         if (item == MENU_OFF)
             power_off();
         if (item == MENU_REBOOT) { // as the reboot combo: the game stays paused, its interrupts held
@@ -311,6 +314,9 @@ static void IGR_Thread(void *arg)
     FlushCache(0);
     FlushCache(2); // the kernel code just changed
     STAGE(COLOR_WHITE);
+#ifdef NULD_TEST
+    _print("NULD_TEST exit: IOP rebooted, resetspu run, LoadExecPS2 %s\n", eec.IgrExitPath);
+#endif
     LoadExecPS2(eec.IgrExitPath, 0, NULL);
     STAGE(COLOR_RED);
     Exit(0);
@@ -347,6 +353,14 @@ static int IGR_Intc_Handler(int cause)
                 menu_rearmed = 1;
         }
     }
+
+#ifdef NULD_TEST // `make NULD_TEST=1` (PCSX2 without keys): the menu 30 s after the pad hook, the exit 30 s later
+    static u32 test_vb;
+    if (pad.pad_buf != NULL && ++test_vb == 1800)
+        pad.action = IGR_MENU;
+    else if (test_vb == 3600)
+        pad.action = IGR_EXIT;
+#endif
 
     ee_kmode_enter();
     if ((*CDVD_R_NDIN & 0x20) && (*CDVD_R_POFF & 0x04)) { // power button: once = power off, twice = exit (OPL)
@@ -456,11 +470,35 @@ static int Hook_scePad2CreateSocket(pad2socketparam_t *SocketParam, void *addr)
     return ret;
 }
 
-// Find the game's libpad open function and redirect its callers (J/JAL, else stored pointers) to our hook
+static u32 *scan_word(u32 *p, u32 *end, u32 val, u32 mask) // the next word w in [p, end) with (w & mask) == val
+{
+    for (; p < end; p++)
+        if ((*p & mask) == val)
+            return p;
+    return NULL;
+}
+
+static int pattern_at(const u32 *p, const pattern_t *pt)
+{
+    for (int j = 0; j < (int)(pt->size >> 2); j++)
+        if ((p[j] & pt->mask[j]) != pt->pattern[j])
+            return 0;
+    return 1;
+}
+
+#define PADOPEN_HITS 2 // copies of one libpad function a game may hold (the list is on the caller's stack: a game's)
+
+// Find the game's libpad open function and redirect its callers (J/JAL, else stored pointers) to our hook. It runs
+// at game load, on IOP resets and from the hooks: one pass over the 31 MB finds every pattern (each begins with
+// "addiu sp, sp, -n", 0x27bdffxx, unmasked), instead of OPL's pass per pattern
 int Install_PadOpen_Hook(u32 mem_start, u32 mem_end, int mode)
 {
-    u32 *ptr, *ptr2, inst, pattern[1], mask[1];
-    int i, found = 0, patched = 0;
+    u32 *ptr, *ptr2, inst, *hits[NB_PADOPEN_PATTERN][PADOPEN_HITS];
+    int i, h, nh[NB_PADOPEN_PATTERN] = {0}, found = 0, patched = 0;
+#ifdef NULD_TEST
+    u32 t0;
+    asm volatile("mfc0 %0, $9" : "=r"(t0));
+#endif
     pattern_t pats[NB_PADOPEN_PATTERN] = {
         {padPortOpenpattern0, padPortOpenpattern0_mask, sizeof(padPortOpenpattern0), IGR_LIBPAD, 0x0211},
         {pad2CreateSocketpattern0, pad2CreateSocketpattern0_mask, sizeof(pad2CreateSocketpattern0), IGR_LIBPAD2, 0x0200},
@@ -472,12 +510,18 @@ int Install_PadOpen_Hook(u32 mem_start, u32 mem_end, int mode)
 
     if (!IGR_Enabled())
         return 0;
-    for (i = 0; i < NB_PADOPEN_PATTERN; i++) {
-        ptr = (u32 *)mem_start;
-        while (ptr) {
-            ptr = find_pattern_with_mask(ptr, mem_end - (u32)ptr, pats[i].pattern, pats[i].mask, pats[i].size);
-            if (!ptr)
-                break;
+    u32 *start = (u32 *)mem_start, *end = (u32 *)mem_end, *last = end - 64; // the longest pattern fits before end
+    for (ptr = start; ptr < last; ptr++) {
+        u32 w = *ptr;
+        if ((w >> 8) != 0x27bdff) // not "addiu sp, sp, -n": no pattern starts here
+            continue;
+        for (i = 0; i < NB_PADOPEN_PATTERN; i++)
+            if (w == pats[i].pattern[0] && nh[i] < PADOPEN_HITS && pattern_at(ptr, &pats[i]))
+                hits[i][nh[i]++] = ptr;
+    }
+    for (i = 0; i < NB_PADOPEN_PATTERN; i++) { // OPL's order of preference
+        for (h = 0; h < nh[i]; h++) {
+            ptr = hits[i][h];
             found = 1;
             if (pats[i].type == IGR_LIBPAD)
                 scePadPortOpen = (void *)ptr;
@@ -486,27 +530,28 @@ int Install_PadOpen_Hook(u32 mem_start, u32 mem_end, int mode)
             if (mode != PADOPEN_HOOK)
                 break;
             u32 hook = pats[i].type == IGR_LIBPAD ? (u32)Hook_scePadPortOpen : (u32)Hook_scePad2CreateSocket;
-            pattern[0] = 0x08000000 | (0x03ffffff & ((u32)ptr >> 2)); // J or JAL to it (bit 26 masked)
-            mask[0] = 0xfbffffff;
-            for (ptr2 = (u32 *)mem_start; (ptr2 = find_pattern_with_mask(ptr2, mem_end - (u32)ptr2, pattern, mask, sizeof(pattern)));) {
+            u32 jal = 0x08000000 | (0x03ffffff & ((u32)ptr >> 2)); // J or JAL to it (bit 26 masked)
+            for (ptr2 = start; (ptr2 = scan_word(ptr2, end, jal, 0xfbffffff)); ptr2++) {
                 inst = (ptr2[0] & 0xfc000000) | (0x03ffffff & (hook >> 2));
                 _sw(inst, (u32)ptr2);
                 patched = 1;
                 pad.libpad = pats[i].type, pad.libversion = pats[i].version;
             }
-            if (!patched) { // called through a pointer (JALR): replace the stored address
-                pattern[0] = (u32)ptr;
-                mask[0] = 0xffffffff;
-                for (ptr2 = (u32 *)mem_start; (ptr2 = find_pattern_with_mask(ptr2, mem_end - (u32)ptr2, pattern, mask, sizeof(pattern)));) {
+            if (!patched) // called through a pointer (JALR): replace the stored address
+                for (ptr2 = start; (ptr2 = scan_word(ptr2, end, (u32)ptr, 0xffffffff)); ptr2++) {
                     _sw(hook, (u32)ptr2);
                     patched = 1;
                     pad.libpad = pats[i].type, pad.libversion = pats[i].version;
                 }
-            }
-            ptr += pats[i].size >> 2;
         }
         if (patched || (mode == PADOPEN_CHECK && found))
             break;
     }
+#ifdef NULD_TEST
+    u32 t1;
+    asm volatile("mfc0 %0, $9" : "=r"(t1));
+    _print("NULD_TEST pad hook mode %d: patched %d libpad %d v%x, %u ms\n", mode, patched, pad.libpad, pad.libversion,
+           (t1 - t0) / 294912);
+#endif
     return patched;
 }
