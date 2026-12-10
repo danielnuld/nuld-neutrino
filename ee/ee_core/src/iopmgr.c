@@ -15,6 +15,7 @@
 #include "asm.h"
 #include "util.h"
 #include "eecore_config.h"
+#include "igr.h"
 
 extern int _iop_reboot_count; // defined in mini (sifrpc.c)
 
@@ -393,6 +394,14 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
 {
     struct _iop_reset_pkt *reset_pkt = (struct _iop_reset_pkt *)sdd->src;
 
+    // ORBIT IGR: the game's code is in memory now, hook its libpad open call (as OPL syshook.c)
+    if (IGR_Enabled() && padOpen_hooked == 0)
+        padOpen_hooked = Install_PadOpen_Hook(0x00100000, 0x01ff0000, PADOPEN_HOOK);
+
+    // ORBIT ra.c: the agent's IOP buffer dies with this reset; no snapshot DMA until the new agent writes it
+    if (eec.RaMbox != NULL)
+        *(volatile u32 *)(0x20000000 | (u32)eec.RaMbox) = 0;
+
     New_Reset_Iop2(reset_pkt->arg, reset_pkt->arglen, 0);
 
     // Ignore EE still trying to complete the IOP reset
@@ -450,6 +459,15 @@ static int Hook_SifGetReg(u32 register_num)
     }
 
     return Old_SifGetReg(register_num);
+}
+
+//---------------------------------------------------------------------------
+// ORBIT IGR: put the original syscalls back before the IGR resets the IOP to the ROM modules
+void Remove_Kernel_Hooks(void)
+{
+    SetSyscall(__NR_SifSetDma, Old_SifSetDma);
+    SetSyscall(__NR_SifSetReg, Old_SifSetReg);
+    SetSyscall(__NR_SifGetReg, Old_SifGetReg);
 }
 
 //---------------------------------------------------------------------------

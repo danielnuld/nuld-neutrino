@@ -11,7 +11,7 @@ all: iop ee
 
 # The IOP modules, with LLVM (iop/Rules.make): $(OUT)/irx/*.irx
 IOP_MODULES = allowdvdv atad_emu bdfs cdvdfsv cdvdman_emu cdvdman_esr1 cdvdman_esr2 fakemod fhi_bd gapfill hdlfs \
-              imgdrv mc_emu ministack mx4sio patch_freemem patch_membo patch_rc_uya smap udpbd usbd_null
+              imgdrv mc_emu ministack mx4sio patch_freemem patch_membo patch_rc_uya raagent smap udpbd usbd_null resetspu
 IOP_MAKE    = $(MAKE) OUT=$(OUT) DEBUG=$(IOPCORE_DEBUG)
 
 IOP_TARGETS = $(IOP_MODULES:%=iop-%) iop-memcheck iop-dev9 iop-udpfs iop-smb iop-nfs iop-mmce iop-dvrfile
@@ -49,7 +49,7 @@ iop-dvrfile:
 	$(IOP_MAKE) -C iop/dvrfile DVRFILE_FHI=1
 
 # The EE side, with LLVM on ee/mini: ee_core.elf, neutrino.elf (packed by ee/packer)
-ee:
+ee: iop-resetspu # NULD: ee_core embeds it
 	$(MAKE) -C ee/ee_core all OUT=$(OUT) EESIO_DEBUG=$(EESIO_DEBUG)
 	$(MAKE) -C ee/loader  all OUT=$(OUT) DEBUG=0
 

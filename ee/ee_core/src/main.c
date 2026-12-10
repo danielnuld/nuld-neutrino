@@ -22,6 +22,7 @@
 #include "cheat_api.h"
 #include "gsm_api.h"
 #include "eecore_config.h"
+#include "igr.h"
 
 extern void *_stack_end;
 
@@ -76,7 +77,7 @@ int main(int argc, char **argv)
         }
 
         // Enable GSM, only possible when kernel hooks are allowed
-        if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0)) {
+        if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE || eec.IgrMenuCombo) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0)) {
             DPRINTF("Enabling GSM\n");
             EnableGSM();
         }
@@ -110,6 +111,8 @@ int main(int argc, char **argv)
         int r = SifLoadElf(argv[0], &elf);
         if (!r) {
             apply_patches(argv[0]);
+            if (IGR_Enabled()) // ORBIT IGR: hook libpad in the freshly loaded game
+                padOpen_hooked = Install_PadOpen_Hook(0x00100000, 0x01ff0000, PADOPEN_HOOK);
 
             // Patch PS2LOGO if needed
             if (!_strcmp(argv[0], "rom0:PS2LOGO") && (eec.flags & EECORE_FLAG_LOGO_PATCH))

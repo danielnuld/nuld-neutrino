@@ -67,6 +67,10 @@ struct gsm_state {
 
     u64 last_display1;
     u64 last_display2;
+    u64 last_dispfb1; // ORBIT: the shown frame, for the in-game menu
+    u64 last_dispfb2;
+    u64 last_pmode;
+    u64 last_smode2;
 };
 static struct gsm_state state = {NULL};
 
@@ -399,6 +403,10 @@ void el2_c_handler(ee_registers_t *regs)
             regs->gpr[rt] = *source;
             break;
         default:
+            if (((u32)source & 0x1fffef0f) == 0x12000000) { // ORBIT: wider mask, pass through
+                regs->gpr[rt] = *source;
+                break;
+            }
             BGERROR(COLOR_FUNC_GSM, 3);
     }
 
@@ -406,13 +414,18 @@ void el2_c_handler(ee_registers_t *regs)
     switch((u32)dest & 0x1fffffff) {
         case (u32)GS_REG_DISPLAY1:
             pstate->last_display1 = value;
-            *dest = mod_DISPLAY(pstate, value);
+            *dest = pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE ? value : mod_DISPLAY(pstate, value);
             break;
         case (u32)GS_REG_DISPLAY2:
             pstate->last_display2 = value;
-            *dest = mod_DISPLAY(pstate, value);
+            *dest = pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE ? value : mod_DISPLAY(pstate, value);
             break;
         case (u32)GS_REG_SMODE2:
+            pstate->last_smode2 = value; // ORBIT
+            if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) { // ORBIT: capture only
+                *dest = value;
+                break;
+            }
             // Store game requested mode
             pstate->game.interlace = (value     ) & 1; // Switching modes is only possible using SetGsCrt ???
             pstate->game.ffmd      = (value >> 1) & 1;
@@ -437,10 +450,25 @@ void el2_c_handler(ee_registers_t *regs)
         case 0:
             break;
         case (u32)GS_REG_PMODE:
+            pstate->last_pmode = value; // ORBIT
+            *dest = value;
+            break;
+        case (u32)GS_REG_DISPFB1: // ORBIT: the shown frame, for the in-game menu
+            pstate->last_dispfb1 = value;
+            *dest = value;
+            break;
+        case (u32)GS_REG_DISPFB2:
+            pstate->last_dispfb2 = value;
+            *dest = value;
+            break;
         case (u32)GS_REG_SIGLBLID:
             *dest = value;
             break;
         default:
+            if (((u32)dest & 0x1fffef0f) == 0x12000000) { // ORBIT: the rest of the wider mask passes through
+                *dest = value;
+                break;
+            }
             BGERROR(COLOR_FUNC_GSM, 4);
     }
 
@@ -661,9 +689,11 @@ void EnableGSM(void)
     pstate->GsmCompMode  = eec.GsmCompMode;
     pstate->flags        = eec.flags;
 
-    // Hook SetGsCrt
-    pstate->org_SetGsCrt = GetSyscallHandler(__NR_SetGsCrt);
-    SetSyscall(__NR_SetGsCrt, (void *)(((u32)(hook_SetGsCrt) & ~0xE0000000) | 0x80000000));
+    // Hook SetGsCrt (ORBIT: not in capture-only mode)
+    if (pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE) {
+        pstate->org_SetGsCrt = GetSyscallHandler(__NR_SetGsCrt);
+        SetSyscall(__NR_SetGsCrt, (void *)(((u32)(hook_SetGsCrt) & ~0xE0000000) | 0x80000000));
+    }
 
     // Make sure no exceptions are generated
     _ee_disable_bpc();
@@ -688,10 +718,12 @@ void EnableGSM(void)
     _ee_mtdab(0x12000000);
     if (eec.GsmCompMode != EECORE_GSM_COMP_NONE) {
         // For FIELD flipping we need to also set a breakpoint for CSR register
-        _ee_mtdabm(0x1fffef5f);
+        _ee_mtdabm(0x1fffef0f); // ORBIT: was 0x1fffef5f
     } else {
-        _ee_mtdabm(0x1fffff5f);
+        _ee_mtdabm(0x1fffff0f); // ORBIT: was 0x1fffff5f
     }
+    if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) // ORBIT: no SetGsCrt hook arms it later
+        _ee_enable_bpc(EE_BPC_DWE | EE_BPC_DUE | EE_BPC_DKE);
 }
 
 void DisableGSM(void)
@@ -701,5 +733,17 @@ void DisableGSM(void)
     // Make sure no exceptions are generated
     _ee_disable_bpc();
     // Restore syscalls
-    SetSyscall(__NR_SetGsCrt, pstate->org_SetGsCrt);
+    if (pstate->org_SetGsCrt != NULL) // ORBIT: not hooked in capture-only mode
+        SetSyscall(__NR_SetGsCrt, pstate->org_SetGsCrt);
+}
+
+// ORBIT: the game's latest writes (0 = not seen yet): DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2
+void GSM_GetDisplay(u64 out[6])
+{
+    out[0] = state.last_dispfb1;
+    out[1] = state.last_dispfb2;
+    out[2] = state.last_pmode;
+    out[3] = state.last_display1;
+    out[4] = state.last_display2;
+    out[5] = state.last_smode2;
 }

@@ -4,12 +4,23 @@
 #include "device.h"
 #include "fhi.h"
 #include "ioplib.h"
+#include "zso.h"
 
 // FHI exported function pointer
 uint32_t (*fp_fhi_size)(int file_handle);
 int (*fp_fhi_read)(int file_handle, void *buffer, unsigned int sector_start, unsigned int sector_count);
 
 static uint32_t iso_lsn = 0;
+
+// NULD: the game as a ZSO (zso.h). Only cdvdman_read_thread reads (cdvdman_read.c, bounce path included)
+static zso z;
+static int is_zso;
+
+static int fhi_raw(void *f, uint64_t off, void *buf, unsigned n)
+{
+    (void)f;
+    return fp_fhi_read(FHI_FID_CDVD, buf, off / 512, n / 512) == (int)(n / 512);
+}
 
 uint32_t fhi_get_lsn()
 {
@@ -32,7 +43,15 @@ uint32_t fhi_get_lsn()
             break;
         DelayThread(100 * 1000); // 100ms
     }
-    iso_lsn = (iso_size + 3) / 4;
+    uint32_t lsn = (iso_size + 3) / 4;
+    for (int i = 0; i < 50 && fp_fhi_read(FHI_FID_CDVD, z.in, 0, 1) != 1; i++) // NULD: up to 5 s
+        DelayThread(100 * 1000);
+    if (zso_open(&z, fhi_raw, NULL)) {
+        is_zso = 1;
+        lsn = z.nblk;
+        M_DEBUG("ZSO: %u blocks, index shift %d\n", (unsigned int)z.nblk, z.shift);
+    }
+    iso_lsn = lsn;
 
     M_DEBUG("Waiting for device...done! connected to %dMiB iso\n", iso_lsn/512);
 
@@ -49,6 +68,9 @@ int fhi_read_sectors(uint32_t vlsn, void *buffer, unsigned int sectors)
     fhi_get_lsn();
 
     // M_DEBUG("%s(%u-%u, 0x%p, %u)\n", __func__, (unsigned int)fid, (unsigned int)lsn, buffer, sectors);
+
+    if (is_zso && fid == FHI_FID_CDVD) // NULD
+        return zso_read(&z, lsn, buffer, sectors * 2048) ? SCECdErNO : SCECdErREAD;
 
     if (fp_fhi_read(fid, buffer, lsn * 4, sectors * 4) != (sectors * 4)) {
 #ifdef DEBUG

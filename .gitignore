@@ -26,3 +26,6 @@ releases/
 !.github
 
 CLAUDE.md
+
+# NULD: local build output (docker build script)
+out/

@@ -15,8 +15,9 @@ EE_BIN      = $(OUT)/ee_core.elf
 EE_OBJS_DIR = $(OUT)/obj/ee_core$(if $(filter 1,$(EESIO_DEBUG)),.debug)
 
 OBJS = crt0.o main.o iopmgr.o loadfile.o util.o patches.o patches_asm.o asm.o ps2logo.o \
-       gsm_api.o ee_exception_l2.o cheat_engine.o cheat_api.o
-MINI_OBJS = syscalls.o kernel.o string.o sifrpc.o iopheap.o sbv.o
+       gsm_api.o ee_exception_l2.o cheat_engine.o cheat_api.o \
+       igr.o menu.o ra.o resetspu_irx.o # NULD: In Game Reset, in-game menu, achievements
+MINI_OBJS = syscalls.o kernel.o string.o sifrpc.o iopheap.o sbv.o iopreset.o # NULD: iopreset for the IGR
 
 EE_CC     = $(PS2MAX_LLVM_BIN)/clang
 EE_LD     = $(PS2MAX_LLVM_BIN)/ld.lld
@@ -38,6 +39,10 @@ EE_CFLAGS += -D__LOAD_DEBUG_MODULES
 	EE_CFLAGS += -D__DECI2_DEBUG
 	endif
 endif
+
+# NULD: the IGR's resetspu.irx (iop/resetspu), embedded
+$(EE_OBJS_DIR)/resetspu_irx.o: $(OUT)/irx/resetspu.irx
+$(EE_OBJS_DIR)/resetspu_irx.o: EE_CFLAGS += -DRESETSPU_IRX='"$(OUT)/irx/resetspu.irx"'
 
 EE_OBJS = $(OBJS:%=$(EE_OBJS_DIR)/%) $(MINI_OBJS:%=$(EE_OBJS_DIR)/mini/%)
 

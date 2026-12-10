@@ -68,7 +68,26 @@ struct ee_core_data
     void *ModStorageEnd;
     // Checksums for modules at: 0x95000 - 0xb5000 = 128KiB
     uint32_t mod_checksum_4k[EEC_MOD_CHECKSUM_COUNT];
+
+    // ORBIT: In Game Reset (0 = off). libpad button masks (PAD_* bits), and the ELF to return to
+    uint16_t IgrExitCombo;
+    uint16_t IgrOffCombo;
+    char IgrExitPath[64];
+    uint16_t IgrMenuCombo; // phase 13: opens the in-game menu
+    // ORBIT phase 16b: achievements telemetry (ra.c), the watch block in module storage; RaMbox NULL = off
+    uint32_t *RaWatch;
+    uint32_t RaCount;
+    uint32_t RaBytes;
+    uint8_t *RaMbox;
+    // NULD phase 19: titles for the unlock notice, EEC_RA_TITLE bytes each (u32 id, title + NUL)
+    uint8_t *RaTitles;
+    uint32_t RaTitleCount;
+    // ORBIT phase 18: the in-game menu's language
+    uint8_t IgrLang; // 0 Spanish, 1 English, 2 Portuguese
 } __attribute__((packed, aligned(4)));
+
+#define EEC_RA_TITLE 32 // NULD phase 19: one notice title in the watch list's tail
+#define EEC_RA_TITLES_MAGIC 0x4C544152 // "RATL": the tail's last word, after its count
 
 extern struct ee_core_data eec;
 

@@ -7,6 +7,9 @@
 #include <malloc.h>
 #include <inttypes.h>
 long long lseek64(int fd, long long offset, int whence);
+int img_open(int fd); // NULD: ZSO (img.c)
+int64_t img_seek(int fd, int64_t off, int whence);
+int img_read(int fd, void *buf, int n);
 
 // PS2SDK
 #include <kernel.h>
@@ -131,6 +134,12 @@ void print_usage()
     printf("  -dbc              Enable debug colors\n");
     printf("  -logo             Enable logo (adds rom0:PS2LOGO to arguments)\n");
     printf("  -qb               Quick-Boot directly into load environment\n");
+    printf("  -igr=<mask>       ORBIT: libpad button mask that returns to -igrexit (0 = off)\n");
+    printf("  -igroff=<mask>    ORBIT: libpad button mask that powers the console off\n");
+    printf("  -igrexit=<elf>    ORBIT: ELF to run on return, read by the ROM IOP (rom0:OSDSYS = reboot)\n");
+    printf("  -igrmenu=<mask>   ORBIT: libpad button mask that opens the in-game menu\n");
+    printf("  -ra=<file>        ORBIT: RetroAchievements watch list for raagent.irx (phase 16b)\n");
+    printf("  -igrlang=<es|en|pt>  ORBIT: language of the in-game menu (phase 18)\n");
     printf("\n");
     printf("  --b               Break, all following parameters are passed to the ELF\n");
     printf("\n");
@@ -154,6 +163,84 @@ void print_usage()
  * or argc if no --b was found.
  * Returns 0 on success, -1 on unknown argument.
  */
+static unsigned igr_exit, igr_off, igr_menu; // ORBIT IGR settings, copied into sys.eecore before ee_core starts
+static const char *igr_path = "";
+static const char *ra_path; // ORBIT phase 16b: watch list file
+static int igr_lang;        // ORBIT phase 18: in-game menu in English (1) or Portuguese (2)
+
+#include "../../../common/include/ra_snap.h"
+// ORBIT phase 17: the watch list file is read while the boot environment's devices are still there (before the IOP
+// reboot into the load environment: without -qb, a nuld game, mass0: is gone by ra_place). Heap, not BSS: a 16 KB
+// static array in this loader broke every launch (phase 16b)
+static uint8_t *ra_file;
+static int ra_file_len;
+static void ra_read(const char *path)
+{
+    int fd = open(path, O_RDONLY), n = fd < 0 ? -1 : lseek(fd, 0, SEEK_END);
+    if (n > 0 && n <= 16 + 4 * RA_WATCH_MAX + 8 + 8 * RA_NODE_MAX + 128 * EEC_RA_TITLE + 8 && (ra_file = malloc(n)) != NULL) {
+        lseek(fd, 0, SEEK_SET);
+        ra_file_len = read(fd, ra_file, n);
+    }
+    if (fd >= 0)
+        close(fd);
+    printf("ORBIT ra: %s read, %d bytes\n", path, ra_file_len);
+}
+
+// ORBIT phase 16b: place the watch list at end, the mailbox and snapshot buffer past the module checksum, and write
+// the mailbox address into the agent's "mbox=00000000" argument. Returns the new end of module storage.
+static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
+{
+    struct ra_watch_file *h = (struct ra_watch_file *)ra_file;
+    uint32_t i, sum = 0, *list = (uint32_t *)(((uint32_t)end + 15) & ~15);
+    uint8_t *mbox;
+    int k, d;
+    if (ra_file == NULL || ra_file_len < (int)sizeof(*h) || h->magic != RA_WATCH_MAGIC || h->count == 0 ||
+        h->count > RA_WATCH_MAX || ra_file_len < (int)(sizeof(*h) + 4 * h->count) || h->bytes > 1472 - 256) { // raagent's buffer
+        printf("ORBIT ra: %s is not a watch list: no telemetry\n", path);
+        return end;
+    }
+    memcpy(list, ra_file + sizeof(*h), 4 * h->count);
+    for (i = 0; i < h->count; i++) {
+        uint32_t z = RA_WATCH_SIZE(list[i]);
+        if (z != 1 && z != 2 && z != 4)
+            break;
+        sum += z;
+    }
+    if (i < h->count || sum != h->bytes) {
+        printf("ORBIT ra: %s has bad entries: no telemetry\n", path);
+        return end;
+    }
+    end  = (uint8_t *)(list + h->count);
+    mbox = (uint8_t *)sys.eecore.ModStorageStart + EEC_MOD_CHECKSUM_COUNT * 4096;
+    if (end > mbox)
+        mbox = (uint8_t *)(((uint32_t)end + 63) & ~63);
+    memset(mbox, 0, 64 + RA_SNAP_TOTAL_FOR(h->bytes));
+    for (i = 0; i < (uint32_t)tab->count; i++) {
+        char *a = (char *)tab->modules[i].args;
+        for (k = 0; a != NULL && k + 13 <= (int)tab->modules[i].arg_len; k++)
+            if (!memcmp(a + k, "mbox=00000000", 13))
+                for (d = 0; d < 8; d++)
+                    a[k + 5 + d] = "0123456789abcdef"[((uint32_t)mbox >> (28 - 4 * d)) & 15];
+    }
+    sys.eecore.RaWatch = list;
+    sys.eecore.RaCount = h->count;
+    sys.eecore.RaBytes = h->bytes;
+    sys.eecore.RaMbox  = mbox;
+    // NULD phase 19: the launcher's tail of notice titles, {count, "RATL"} last, copied after the snapshot buffer
+    uint8_t *t = mbox + 64 + RA_SNAP_TOTAL_FOR(h->bytes);
+    uint32_t *tail = (uint32_t *)(ra_file + ra_file_len - 8), nt = 0;
+    if (!(ra_file_len & 3) && tail[1] == EEC_RA_TITLES_MAGIC && tail[0] <= 128 &&
+        ra_file_len >= (int)(sizeof(*h) + 4 * h->count + 8 + EEC_RA_TITLE * tail[0])) {
+        nt = tail[0];
+        memcpy(t, (uint8_t *)tail - EEC_RA_TITLE * nt, EEC_RA_TITLE * nt);
+    }
+    sys.eecore.RaTitles = t;
+    sys.eecore.RaTitleCount = nt;
+    printf("ORBIT ra: %u entries (%u bytes) at %p, mailbox %p, %u titles\n", (unsigned)h->count, (unsigned)h->bytes,
+           list, mbox, (unsigned)nt);
+    return t + EEC_RA_TITLE * nt;
+}
+
 static int parse_cmdline_args(int argc, char *argv[], int *out_iELFArgcStart)
 {
     int i;
@@ -191,6 +278,18 @@ static int parse_cmdline_args(int argc, char *argv[], int *out_iELFArgcStart)
             sys.bDebug = 1;
         else if (!strncmp(argv[i], "-logo", 5))
             sys.bLogo = 1;
+        else if (!strncmp(argv[i], "-igr=", 5)) // ORBIT IGR
+            igr_exit = strtoul(&argv[i][5], NULL, 0);
+        else if (!strncmp(argv[i], "-igroff=", 8))
+            igr_off = strtoul(&argv[i][8], NULL, 0);
+        else if (!strncmp(argv[i], "-igrexit=", 9))
+            igr_path = &argv[i][9];
+        else if (!strncmp(argv[i], "-ra=", 4)) // ORBIT phase 16b
+            ra_path = &argv[i][4];
+        else if (!strncmp(argv[i], "-igrlang=", 9)) // ORBIT phase 18
+            igr_lang = !strcmp(&argv[i][9], "en") ? 1 : !strcmp(&argv[i][9], "pt") ? 2 : 0;
+        else if (!strncmp(argv[i], "-igrmenu=", 9))
+            igr_menu = strtoul(&argv[i][9], NULL, 0);
         else if (!strncmp(argv[i], "-qb", 3))
             sys.bQuickBoot = 1;
         else if (!strncmp(argv[i], "--b", 3)) {
@@ -300,12 +399,14 @@ static int setup_dvd_iso(const char *path, int64_t *out_iso_size,
         return -1;
     }
 
-    *out_iso_size = lseek64(fd, 0, SEEK_END);
+    if (img_open(fd))
+        printf("- ZSO\n");
+    *out_iso_size = img_seek(fd, 0, SEEK_END);
     printf("- size = %dMiB\n", (int)(*out_iso_size / (1024 * 1024)));
 
     // Validate ISO header (PVD at sector 16)
-    lseek64(fd, 16 * 2048, SEEK_SET);
-    if (read(fd, buffer, sizeof(buffer)) != sizeof(buffer)) {
+    img_seek(fd, 16 * 2048, SEEK_SET);
+    if (img_read(fd, buffer, sizeof(buffer)) != sizeof(buffer)) {
         printf("Unable to read ISO\n");
         return -1;
     }
@@ -315,15 +416,15 @@ static int setup_dvd_iso(const char *path, int64_t *out_iso_size,
     }
 
     // Get layer0 LBA size
-    lseek64(fd, 16 * 2048 + 80, SEEK_SET);
-    if (read(fd, &layer0_lba_size, sizeof(layer0_lba_size)) != sizeof(layer0_lba_size)) {
+    img_seek(fd, 16 * 2048 + 80, SEEK_SET);
+    if (img_read(fd, &layer0_lba_size, sizeof(layer0_lba_size)) != sizeof(layer0_lba_size)) {
         printf("ISO invalid\n");
         return -1;
     }
 
     // Try to detect DVD-DL by looking for a second PVD at the layer1 boundary
-    lseek64(fd, (uint64_t)layer0_lba_size * 2048, SEEK_SET);
-    if (read(fd, buffer, sizeof(buffer)) == sizeof(buffer)) {
+    img_seek(fd, (uint64_t)layer0_lba_size * 2048, SEEK_SET);
+    if (img_read(fd, buffer, sizeof(buffer)) == sizeof(buffer)) {
         if ((buffer[0x00] == 1) && (!strncmp(&buffer[0x01], "CD001", 5))) {
             *out_layer1_lba_start = layer0_lba_size - 16;
             printf("- DVD-DL detected\n");
@@ -700,6 +801,8 @@ int main(int argc, char *argv[])
     if (strcmp(sys.sELFFile, "auto") == 0 && sys.bQuickBoot == 0)
         config_preload_compat(toml_compat.toptab);
 
+    if (ra_path != NULL) // ORBIT phase 17: before the IOP reboot, while mass0: is still mounted
+        ra_read(ra_path);
     mod_ee_core.sFileName = sys.eecore_elf;
     if (module_load(&mod_ee_core) < 0) {
         printf("ERROR: failed to load ee_core\n");
@@ -1069,6 +1172,13 @@ int main(int argc, char *argv[])
     /*
      * Build the IRX module table in EE memory
      */
+    if (ra_path != NULL) // ORBIT phase 16b: room for the mailbox address in the agent's arguments
+        for (i = 0; i < drv.mod.count; i++)
+            if (drv.mod.mod[i].args != NULL && !strcmp(drv.mod.mod[i].sFileName, "raagent.irx") &&
+                drv.mod.mod[i].arg_len + 14 <= 256) {
+                strcpy(drv.mod.mod[i].args + drv.mod.mod[i].arg_len, "mbox=00000000");
+                drv.mod.mod[i].arg_len += 14;
+            }
     uint8_t *irxptr_end = build_irx_table(sDVDFile != NULL);
     if (irxptr_end == NULL)
         return -1;
@@ -1091,6 +1201,10 @@ int main(int argc, char *argv[])
         irxptr_end = (uint8_t *)(cheatptr + sys.cheats_count + 2);
     }
 
+    if (ra_path != NULL) // ORBIT phase 16b
+        irxptr_end = ra_place(ra_path, irxtable, irxptr_end);
+    sys.eecore.IgrLang = igr_lang; // ORBIT phase 18 (the menu's save buffer stays in ee_core: #12)
+
     // Add simple checksum over the module data
     uint32_t *pms = (uint32_t *)irxtable;
 #ifdef DEBUG
@@ -1112,6 +1226,10 @@ int main(int argc, char *argv[])
     }
 
     // Copy settings to module memory
+    sys.eecore.IgrExitCombo = igr_exit; // ORBIT IGR
+    sys.eecore.IgrOffCombo  = igr_off;
+    sys.eecore.IgrMenuCombo = igr_menu;
+    strncpy(sys.eecore.IgrExitPath, igr_path, sizeof(sys.eecore.IgrExitPath) - 1);
     *set_ee_core = sys.eecore;
 
     //
@@ -1224,6 +1342,8 @@ int main(int argc, char *argv[])
      * **********************************************************************
      */
 
+    FlushCache(0); // ORBIT: see patch_neutrino.py
+    FlushCache(2);
     ExecPS2((void *)eh->entry, NULL, ee_core_argc, ee_core_argv);
 
     return 0;

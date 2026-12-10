@@ -5,6 +5,9 @@
 #include <string.h>
 #include <unistd.h>
 long long lseek64(int fd, long long offset, int whence);
+int img_open(int fd); // NULD: ZSO (img.c)
+int64_t img_seek(int fd, int64_t off, int whence);
+int img_read(int fd, void *buf, int n);
 
 #define SECTOR_SIZE     2048
 #define TOC_LBA         16
@@ -42,6 +45,7 @@ int read_system_cnf(const char *path, char *system_cnf_data, int bufSize)
         printf("ERROR: Failed to open file: %d\n", fd);
         return fd;
     }
+    img_open(fd);
 
     // Get location of root directory entry
     uint32_t root_lba = 0;
@@ -61,14 +65,14 @@ int read_system_cnf(const char *path, char *system_cnf_data, int bufSize)
     }
 
     // Seek to SYSTEM.CNF location and read file contents
-    int64_t res = lseek64(fd, (int64_t)toc_entry->fileLBA * SECTOR_SIZE, SEEK_SET);
+    int64_t res = img_seek(fd, (int64_t)toc_entry->fileLBA * SECTOR_SIZE, SEEK_SET);
     if (res < 0) {
         printf("ERROR: Failed to seek to SYSTEM.CNF\n");
         close(fd);
         return errno;
     }
 
-    res = read(fd, system_cnf_data, bufSize);
+    res = img_read(fd, system_cnf_data, bufSize);
     if ((res < toc_entry->length) || (res < bufSize)) {
         res = -EIO;
     } else
@@ -82,12 +86,12 @@ int read_system_cnf(const char *path, char *system_cnf_data, int bufSize)
 static int get_pvd(int fd, uint32_t *lba, int *length)
 {
     // Seek to PVD LBA
-    int64_t res = lseek64(fd, (int64_t)TOC_LBA * SECTOR_SIZE, SEEK_SET);
+    int64_t res = img_seek(fd, (int64_t)TOC_LBA * SECTOR_SIZE, SEEK_SET);
     if (res < 0) {
         return -EIO;
     }
     // Read the sector
-    if (read(fd, iso_buf, SECTOR_SIZE) == SECTOR_SIZE) {
+    if (img_read(fd, iso_buf, SECTOR_SIZE) == SECTOR_SIZE) {
         // Make sure the sector contains PVD (type code 1, identifier CD001)
         if ((iso_buf[0x00] == 1) && (!memcmp(&iso_buf[0x01], "CD001", 5))) {
             // Read root directory entry and get LBA and length
@@ -109,12 +113,12 @@ static struct dir_toc_entry *get_toc_entry(int fd, uint32_t toc_lba, int toc_len
     int64_t res = 0;
     while (toc_len > 0) {
         // Seek to next LBA
-        res = lseek64(fd, (int64_t)toc_lba * SECTOR_SIZE, SEEK_SET);
+        res = img_seek(fd, (int64_t)toc_lba * SECTOR_SIZE, SEEK_SET);
         if (res < 0) {
             return NULL;
         }
         // Read the sector
-        if (read(fd, iso_buf, SECTOR_SIZE) != SECTOR_SIZE) {
+        if (img_read(fd, iso_buf, SECTOR_SIZE) != SECTOR_SIZE) {
             return NULL;
         }
 
