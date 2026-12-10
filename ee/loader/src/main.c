@@ -221,6 +221,9 @@ static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
             if (!memcmp(a + k, "mbox=00000000", 13))
                 for (d = 0; d < 8; d++)
                     a[k + 5 + d] = "0123456789abcdef"[((uint32_t)mbox >> (28 - 4 * d)) & 15];
+            else if (!memcmp(a + k, "nb=0000", 7)) // NULD: the agent sizes its buffers to the list's values
+                for (d = 0; d < 4; d++)
+                    a[k + 3 + d] = '0' + h->bytes / (d == 0 ? 1000 : d == 1 ? 100 : d == 2 ? 10 : 1) % 10;
     }
     sys.eecore.RaWatch = list;
     sys.eecore.RaCount = h->count;
@@ -1175,9 +1178,11 @@ int main(int argc, char *argv[])
     if (ra_path != NULL) // ORBIT phase 16b: room for the mailbox address in the agent's arguments
         for (i = 0; i < drv.mod.count; i++)
             if (drv.mod.mod[i].args != NULL && !strcmp(drv.mod.mod[i].sFileName, "raagent.irx") &&
-                drv.mod.mod[i].arg_len + 14 <= 256) {
+                drv.mod.mod[i].arg_len + 14 + 8 <= 256) {
                 strcpy(drv.mod.mod[i].args + drv.mod.mod[i].arg_len, "mbox=00000000");
                 drv.mod.mod[i].arg_len += 14;
+                strcpy(drv.mod.mod[i].args + drv.mod.mod[i].arg_len, "nb=0000"); // NULD: ra_place fills both
+                drv.mod.mod[i].arg_len += 8;
             }
     uint8_t *irxptr_end = build_irx_table(sDVDFile != NULL);
     if (irxptr_end == NULL)
