@@ -12,8 +12,9 @@ int (*fp_fhi_read)(int file_handle, void *buffer, unsigned int sector_start, uns
 
 static uint32_t iso_lsn = 0;
 
-// NULD: the game as a ZSO (zso.h). Only cdvdman_read_thread reads (cdvdman_read.c, bounce path included)
-static zso z;
+// NULD: the game as a ZSO (zso.h). Only cdvdman_read_thread reads (cdvdman_read.c, bounce path included). The
+// decoder's 5 KB are allocated for a ZSO only, not kept in .bss by every game
+static zso *z;
 static int is_zso;
 
 static int fhi_raw(void *f, uint64_t off, void *buf, unsigned n)
@@ -44,12 +45,21 @@ uint32_t fhi_get_lsn()
         DelayThread(100 * 1000); // 100ms
     }
     uint32_t lsn = (iso_size + 3) / 4;
-    for (int i = 0; i < 50 && fp_fhi_read(FHI_FID_CDVD, z.in, 0, 1) != 1; i++) // NULD: up to 5 s
-        DelayThread(100 * 1000);
-    is_zso = zso_open(&z, fhi_raw, NULL); // set either way: see the commit
-    if (is_zso) {
-        lsn = z.nblk;
-        M_DEBUG("ZSO: %u blocks, index shift %d\n", (unsigned int)z.nblk, z.shift);
+    // NULD: is it a ZSO? The header is read into a decoder allocated for the test and freed when it is not. Both
+    // statics are set either way: after the game's IOP reset this module's .bss was found not zero (is_zso stale)
+    is_zso = 0;
+    z = AllocSysMemory(ALLOC_FIRST, sizeof(zso), NULL);
+    if (z != NULL) {
+        for (int i = 0; i < 50 && fp_fhi_read(FHI_FID_CDVD, z->in, 0, 1) != 1; i++) // up to 5 s
+            DelayThread(100 * 1000);
+        is_zso = zso_open(z, fhi_raw, NULL);
+        if (is_zso) {
+            lsn = z->nblk;
+            M_DEBUG("ZSO: %u blocks, index shift %d\n", (unsigned int)z->nblk, z->shift);
+        } else {
+            FreeSysMemory(z);
+            z = NULL;
+        }
     }
     iso_lsn = lsn;
 
@@ -70,7 +80,7 @@ int fhi_read_sectors(uint32_t vlsn, void *buffer, unsigned int sectors)
     // M_DEBUG("%s(%u-%u, 0x%p, %u)\n", __func__, (unsigned int)fid, (unsigned int)lsn, buffer, sectors);
 
     if (is_zso && fid == FHI_FID_CDVD) // NULD
-        return zso_read(&z, lsn, buffer, sectors * 2048) ? SCECdErNO : SCECdErREAD;
+        return zso_read(z, lsn, buffer, sectors * 2048) ? SCECdErNO : SCECdErREAD;
 
     if (fp_fhi_read(fid, buffer, lsn * 4, sectors * 4) != (sectors * 4)) {
 #ifdef DEBUG
