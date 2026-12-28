@@ -65,6 +65,48 @@ static inline uint32_t rac_state_size(const rac_hdr *h)
 {
     return 8 * h->n_mem + ((h->n_mem + 3) & ~3) + 4 * h->n_cond + h->n_ach;
 }
+// 1 = a blob of len bytes from a file is whole: every count, offset, index and size in it stays inside it and the state
+static inline int rac_check(const void *blob, uint32_t len)
+{
+    const rac_hdr *h = (const rac_hdr *)blob;
+    const uint8_t *p = (const uint8_t *)blob;
+    uint32_t i, k;
+    if (len < sizeof(*h) || h->magic != RAC_MAGIC)
+        return 0;
+#define RAC_FITS(off, n, type) (!((off) & (_Alignof(type) - 1)) && (off) <= len && (n) <= (len - (off)) / sizeof(type))
+    if (!RAC_FITS(h->off_mem, h->n_mem, rac_mem) || !RAC_FITS(h->off_cond, h->n_cond, rac_cond) ||
+        !RAC_FITS(h->off_set, h->n_set, rac_set) || !RAC_FITS(h->off_ach, h->n_ach, rac_ach) ||
+        !RAC_FITS(h->off_ref, h->n_ref, uint16_t))
+        return 0;
+#undef RAC_FITS
+#define RAC_OPERAND(o, v, n) (((o) >> 2) <= RAC_S_32BE && (((o) & 3) == RAC_K_CONST || (v) < (n)))
+    const rac_mem *m = (const rac_mem *)(p + h->off_mem);
+    for (i = 0; i < h->n_mem; i++) {
+        uint32_t op = m[i].op & 15, z = op == RAC_M_READ ? m[i].a >> 28 : m[i].op >> 4;
+        if (op > RAC_M_MOD || ((op == RAC_M_READ || op == RAC_M_INDIRECT) && (z < 1 || z > 4)) ||
+            (op != RAC_M_READ && (!RAC_OPERAND(m[i].o1, m[i].a, i) || !RAC_OPERAND(m[i].o2, m[i].b, i))))
+            return 0;
+    }
+    const rac_cond *c = (const rac_cond *)(p + h->off_cond);
+    for (i = 0; i < h->n_cond; i++)
+        if (!RAC_OPERAND(c[i].o1, c[i].a, h->n_mem) || !RAC_OPERAND(c[i].o2, c[i].b, h->n_mem))
+            return 0;
+#undef RAC_OPERAND
+    const rac_set *s = (const rac_set *)(p + h->off_set);
+    for (i = 0; i < h->n_set; i++)
+        if ((uint32_t)s[i].first + s[i].n_pause + s[i].n_reset + s[i].n_hit + s[i].n_meas + s[i].n_other > h->n_cond)
+            return 0;
+    const rac_ach *a = (const rac_ach *)(p + h->off_ach);
+    for (i = 0; i < h->n_ach; i++)
+        if ((a[i].has_core && a[i].n_set == 0) || (uint32_t)a[i].first_set + a[i].n_set > h->n_set ||
+            (uint32_t)a[i].first_ref + a[i].n_ref > h->n_ref)
+            return 0;
+    const uint16_t *r = (const uint16_t *)(p + h->off_ref);
+    for (k = 0; k < h->n_ref; k++)
+        if (r[k] >= h->n_mem)
+            return 0;
+    return 1;
+}
 // one frame: reads the memory through peek(addr, bytes) (little-endian), returns how many achievements unlocked
 // this frame and puts up to max of their ids in out
 typedef uint32_t (*rac_peek_fn)(uint32_t addr, uint32_t bytes);
