@@ -1,187 +1,22 @@
 /*
-  ractest.c - route C prototype on the PC: compiles a set with rcheevos' parser into rac.h's form (what the launcher
-  would do on the EE), then runs rcheevos' own runtime and rac.c side by side over the same simulated memory and
-  compares, frame by frame, which achievements unlock. Also prints the compiled size.
+  ractest.c - racc.c and rac.c on the PC: compiles a set (what the launcher does on the EE), then runs rcheevos' own
+  runtime and rac.c side by side over the same simulated memory and compares, frame by frame, which achievements
+  unlock and every memref's value. Also prints the compiled size. tools/rac/test.sh runs it over a folder of sets.
   usage: ractest <set.txt: one MemAddr trigger a line> [frames] [seed] [out.rac]
 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "racc.c"
+int compare_float(uint32_t x, uint32_t y, uint8_t op); // rac.c, built with RACC_TEST
 #include "rc_runtime.h"
-#include "rc_trigger.h" // rcheevos' src/runtime: the parsed trigger, its condsets, conditions, operands, memrefs
-#include "rc_condset.h"
-#include "rc_condition.h"
-#include "rc_operand.h"
-#include "rc_memref.h"
-#include "rc_modified_memref.h"
-#include "rc_typed_value.h"
 #include "rc_eval_state.h"
-#include "rc_operator.h"
-#include "rac.h"
 
 #define MAXA 4096
-#define MAXM 8192
-#define MAXC 65536
-#define MAXS 8192
-
-static rac_mem mem[MAXM];
-static uint32_t mem_rc[MAXM]; // rcheevos memref sizes, to match a memref to its index
-static rac_cond cond[MAXC];
-static rac_set set[MAXS];
-static rac_ach ach[MAXA];
-static uint32_t n_mem, n_cond, n_set, n_ach, n_ref;
-static uint16_t ref[MAXC]; // per achievement, the memrefs it reads
-static uint32_t consts[MAXC], n_consts;
-
-static int operand(const rc_operand_t *o, uint8_t *code, uint32_t *v);
-
-static uint32_t why_n[2000];
-static int why(int line) { if (line < 2000) why_n[line]++; return -1; }
-static const rc_memref_t *map_rc[MAXM]; // per entry, an rcheevos memref of the parse it came from
-static rc_trigger_t *trig_rc[MAXA + 16];  // the parsed triggers, kept: their memrefs are compared every frame
-static const rc_memref_t *adding;
-
-static int add_mem(const rac_mem *e) // an equal entry is reused
-{
-    for (uint32_t i = 0; i < n_mem; i++)
-        if (!memcmp(&mem[i], e, sizeof(*e)))
-            return i;
-    if (n_mem >= MAXM)
-        return why(49);
-    mem[n_mem] = *e, map_rc[n_mem] = adding;
-    return n_mem++;
-}
-
-static int memref_index(const rc_memref_t *m) // a memref per (address, read size), or a derived one
-{
-    static const uint8_t bytes[] = {[RC_MEMSIZE_8_BITS] = 1, [RC_MEMSIZE_16_BITS] = 2, [RC_MEMSIZE_24_BITS] = 3,
-                                    [RC_MEMSIZE_32_BITS] = 4};
-    rac_mem e = {0};
-    if (m->value.size > RC_MEMSIZE_32_BITS || !bytes[m->value.size] || m->value.type != RC_VALUE_TYPE_UNSIGNED)
-        return why(60);
-    if (m->value.memref_type == RC_MEMREF_TYPE_MEMREF) {
-        if (m->address >= 0x2000000)
-            return why(63);
-        e.op = RAC_M_READ, e.a = m->address | (uint32_t)bytes[m->value.size] << 28;
-        adding = m;
-        return add_mem(&e);
-    }
-    if (m->value.memref_type != RC_MEMREF_TYPE_MODIFIED_MEMREF)
-        return why(69);
-    const rc_modified_memref_t *mm = (const rc_modified_memref_t *)m; // its parts first: they come before it
-    switch (mm->modifier_type) {
-        case RC_OPERATOR_ADD_ACCUMULATOR: case RC_OPERATOR_ADD: e.op = RAC_M_ADD; break; // 32-bit wrap either way
-        case RC_OPERATOR_SUB_ACCUMULATOR: case RC_OPERATOR_SUB: e.op = RAC_M_SUB; break;
-        case RC_OPERATOR_SUB_PARENT: e.op = RAC_M_SUB_PARENT; break;
-        case RC_OPERATOR_AND: e.op = RAC_M_AND; break;
-        case RC_OPERATOR_XOR: e.op = RAC_M_XOR; break;
-        case RC_OPERATOR_MULT: e.op = RAC_M_MULT; break;
-        case RC_OPERATOR_INDIRECT_READ: e.op = RAC_M_INDIRECT | bytes[m->value.size] << 4; break;
-        default: return why(79);
-    }
-    if (operand(&mm->parent, &e.o1, &e.a) || operand(&mm->modifier, &e.o2, &e.b))
-        return why(82);
-    adding = m;
-    return add_mem(&e);
-}
-
-static int operand(const rc_operand_t *o, uint8_t *code, uint32_t *v)
-{
-    static const int8_t sizes[] = {[RC_MEMSIZE_8_BITS] = RAC_S_8 + 1, [RC_MEMSIZE_16_BITS] = RAC_S_16 + 1,
-        [RC_MEMSIZE_24_BITS] = RAC_S_24 + 1, [RC_MEMSIZE_32_BITS] = RAC_S_32 + 1,
-        [RC_MEMSIZE_BIT_0] = RAC_S_BIT0 + 1, [RC_MEMSIZE_BIT_1] = RAC_S_BIT0 + 2, [RC_MEMSIZE_BIT_2] = RAC_S_BIT0 + 3,
-        [RC_MEMSIZE_BIT_3] = RAC_S_BIT0 + 4, [RC_MEMSIZE_BIT_4] = RAC_S_BIT0 + 5, [RC_MEMSIZE_BIT_5] = RAC_S_BIT0 + 6,
-        [RC_MEMSIZE_BIT_6] = RAC_S_BIT0 + 7, [RC_MEMSIZE_BIT_7] = RAC_S_BIT0 + 8, [RC_MEMSIZE_LOW] = RAC_S_LOW + 1,
-        [RC_MEMSIZE_HIGH] = RAC_S_HIGH + 1, [RC_MEMSIZE_BITCOUNT] = RAC_S_BITCOUNT + 1};
-    int kind, i;
-    switch (o->type) {
-        case RC_OPERAND_CONST:
-            *code = RAC_K_CONST, *v = o->value.num;
-            if (n_consts < MAXC) consts[n_consts++] = o->value.num;
-            return 0;
-        case RC_OPERAND_ADDRESS: kind = RAC_K_MEM; break;
-        case RC_OPERAND_DELTA: kind = RAC_K_DELTA; break;
-        case RC_OPERAND_PRIOR: kind = RAC_K_PRIOR; break;
-        default: return why(104);
-    }
-    if (o->memref_access_type != o->type)
-        return why(1001);
-    if (o->size >= sizeof(sizes) || !sizes[o->size])
-        return why(1002 + 0 * o->size);
-    if ((i = memref_index(o->value.memref)) < 0)
-        return why(1003);
-    *code = kind | (sizes[o->size] - 1) << 2, *v = i;
-    return 0;
-}
-
-static int compile_set(rc_condset_t *cs)
-{
-    static const int8_t ops[] = {[RC_OPERATOR_EQ] = RAC_EQ + 1, [RC_OPERATOR_NE] = RAC_NE + 1,
-        [RC_OPERATOR_LT] = RAC_LT + 1, [RC_OPERATOR_LE] = RAC_LE + 1, [RC_OPERATOR_GT] = RAC_GT + 1,
-        [RC_OPERATOR_GE] = RAC_GE + 1};
-    rc_condition_t *c = rc_condset_get_conditions(cs);
-    uint32_t n = cs->num_pause_conditions + cs->num_reset_conditions + cs->num_hittarget_conditions +
-                 cs->num_measured_conditions + cs->num_other_conditions;
-    if (n_set >= MAXS || n_cond + n > MAXC) // AddSource / SubSource / AddAddress: the derived memrefs
-        return why(122);
-    rac_set *s = &set[n_set++];
-    s->n_pause = cs->num_pause_conditions, s->n_reset = cs->num_reset_conditions;
-    s->n_hit = cs->num_hittarget_conditions, s->n_meas = cs->num_measured_conditions;
-    s->n_other = cs->num_other_conditions, s->first = n_cond;
-    for (uint32_t i = 0; i < n; i++, c++) {
-        rac_cond *d = &cond[n_cond++];
-        switch (c->type) {
-            case RC_CONDITION_STANDARD: case RC_CONDITION_MEASURED: case RC_CONDITION_TRIGGER:
-                d->type = RAC_C_STANDARD; break;
-            case RC_CONDITION_PAUSE_IF: d->type = RAC_C_PAUSE_IF; break;
-            case RC_CONDITION_RESET_IF: d->type = RAC_C_RESET_IF; break;
-            case RC_CONDITION_AND_NEXT: d->type = RAC_C_AND_NEXT; break;
-            default: return why(135);
-        }
-        if (c->oper >= sizeof(ops) || !ops[c->oper] || operand(&c->operand1, &d->o1, &d->a) ||
-            operand(&c->operand2, &d->o2, &d->b))
-            return why(139);
-        d->op = ops[c->oper] - 1, d->hits = c->required_hits;
-    }
-    return 0;
-}
-
-static int compile(uint32_t id, const char *memaddr) // 0 = in, -1 = not supported (nothing kept)
-{
-    uint32_t m0 = n_mem, c0 = n_cond, s0 = n_set;
-    int size = rc_trigger_size(memaddr);
-    char *buf = size > 0 ? malloc(size) : NULL;
-    rc_trigger_t *t = buf ? rc_parse_trigger(buf, memaddr, NULL, 0) : NULL;
-    rac_ach *a = &ach[n_ach];
-    if (t == NULL || n_ach >= MAXA)
-        return why(153);
-    a->id = id, a->first_set = n_set, a->has_core = t->requirement != NULL;
-    int bad = t->requirement && compile_set(t->requirement);
-    for (rc_condset_t *cs = t->alternative; cs && !bad; cs = cs->next)
-        bad = compile_set(cs);
-    if (bad) {
-        n_mem = m0, n_cond = c0, n_set = s0;
-        free(buf);
-        return why(161);
-    }
-    a->n_set = n_set - a->first_set;
-    trig_rc[n_ach] = t;
-    a->first_ref = n_ref, a->n_ref = 0;
-    for (uint32_t i = c0; i < n_cond; i++) // the memrefs it reads, each once
-        for (int o = 0; o < 2; o++) {
-            uint8_t code = o ? cond[i].o2 : cond[i].o1;
-            uint32_t idx = o ? cond[i].b : cond[i].a, k;
-            if ((code & 3) == RAC_K_CONST)
-                continue;
-            for (k = a->first_ref; k < n_ref && ref[k] != idx; k++)
-                ;
-            if (k == n_ref)
-                ref[n_ref++] = idx, a->n_ref++;
-        }
-    n_ach++;
-    return 0;
-}
+static const rac_mem *bmem;
+static const rac_cond *bcond;
+static uint32_t n_mem, n_cond, n_ach;
 
 static uint8_t *ram; // 32 MB of simulated EE RAM
 
@@ -219,54 +54,82 @@ static uint32_t rnd(void)
     return rnd_s >> 8;
 }
 
+static uint32_t pick_const(void) // a condition whose right side is a constant
+{
+    uint32_t i = rnd() % n_cond;
+    for (uint32_t k = 0; k < n_cond && (bcond[i].o2 & 3) != RAC_K_CONST; k++)
+        i = (i + 1) % n_cond;
+    return i;
+}
+
+static int float_check(void) // compare_float against rcheevos' on random pairs, neighbours, zeros, infinities, NaNs
+{
+    static const uint32_t edge[] = {0, 0x80000000, 1, 0x7fffff, 0x800000, 0x3f800000, 0x3f7fffff, 0x7f7fffff, 0x7f800000,
+                                    0xff800000, 0x7fc00000, 0xbf800000};
+    static const uint8_t ops[] = {RC_OPERATOR_EQ, RC_OPERATOR_NE, RC_OPERATOR_LT, RC_OPERATOR_LE, RC_OPERATOR_GT, RC_OPERATOR_GE};
+    for (uint32_t i = 0; i < 2000000; i++) {
+        rc_typed_value_t a = {0}, b = {0};
+        a.type = b.type = RC_VALUE_TYPE_FLOAT;
+        a.value.u32 = rnd() % 8 == 0 ? edge[rnd() % 12] : rnd() << 16 ^ rnd();
+        b.value.u32 = rnd() % 4 ? a.value.u32 + rnd() % 7 - 3 : rnd() % 2 ? edge[rnd() % 12] : rnd() << 16 ^ rnd();
+        uint32_t x = a.value.u32 & 0x7fffffff, y = b.value.u32 & 0x7fffffff, lo = x < y ? x : y;
+        if (lo && lo < 24 << 23) // the tolerance itself is a denormal there (values under 1e-31): not worth matching
+            continue;
+        for (int o = 0; o < 6; o++)
+            if (rc_typed_value_compare(&a, &b, ops[o]) != compare_float(a.value.u32, b.value.u32, o))
+                return printf("float %08x %08x op %d differs\n", a.value.u32, b.value.u32, o), 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     static char line[65536];
-    static uint8_t in_rac[MAXA + 1];
     FILE *f = fopen(argv[1], "r");
     int frames = argc > 2 ? atoi(argv[2]) : 20000;
     uint32_t seed = argc > 3 ? atoi(argv[3]) : 1, total = 0;
     rc_runtime_t *rt = rc_runtime_alloc();
     ram = calloc(1, 1 << 25);
     rnd_s = seed * 2654435761u;
+    if (float_check())
+        return 1;
+    static racc_in in[MAXA + 16];
+    static uint8_t taken[MAXA + 16];
+    int n_in = 0;
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\n")] = 0;
-        if (!*line) continue;
-        uint32_t id = ++total;
-        if (compile(id, line) == 0) {
-            in_rac[id] = 1;
-            rc_runtime_activate_achievement(rt, id, line, NULL, 0); // only the ones both run
-        }
+        if (*line && n_in < MAXA)
+            in[n_in].id = ++total, in[n_in++].memaddr = strdup(line);
     }
     fclose(f);
-    // synthetic achievements true from the first frame (RAM starts at zero): they exercise WAITING, which the real
-    // sets barely reach from random memory
+    // synthetic achievements: true from the first frame (RAM starts at zero), for WAITING, which the real sets barely
+    // reach from random memory; and what those sets use little: OrNext, AddHits / SubHits, ResetNextIf, floats, / and %
     static const char *synth[] = {"0xH000010=0", "0xH000011=0.5.", "0xH000012=0_R:0xH000013=1",
-                                  "0xH000014=0_P:0xH000015=1", "0xH000016=0SR:0xH000017=1S0xH000018=0"};
-    for (uint32_t i = 0; i < sizeof(synth) / sizeof(*synth); i++) {
-        uint32_t id = 9000 + i;
-        if (compile(id, synth[i]) == 0)
-            in_rac[id % (MAXA + 1)] = 1, rc_runtime_activate_achievement(rt, id, synth[i], NULL, 0);
-    }
-    uint32_t off = sizeof(rac_hdr), size;
-    rac_hdr h = {RAC_MAGIC, n_mem, n_cond, n_set, n_ach, n_ref};
-    h.off_mem = off, off += n_mem * sizeof(rac_mem);
-    h.off_cond = off, off += n_cond * sizeof(rac_cond);
-    h.off_set = off, off += n_set * sizeof(rac_set);
-    h.off_ach = off, off += n_ach * sizeof(rac_ach);
-    h.off_ref = off, off += (n_ref * 2 + 3) & ~3;
-    size = off;
-    uint8_t *blob = calloc(1, size);
-    memcpy(blob, &h, sizeof(h));
-    memcpy(blob + h.off_mem, mem, n_mem * sizeof(rac_mem));
-    memcpy(blob + h.off_cond, cond, n_cond * sizeof(rac_cond));
-    memcpy(blob + h.off_set, set, n_set * sizeof(rac_set));
-    memcpy(blob + h.off_ach, ach, n_ach * sizeof(rac_ach));
-    memcpy(blob + h.off_ref, ref, n_ref * 2);
-    void *state = calloc(1, rac_state_size((rac_hdr *)blob));
-    if (getenv("RAC_WHY")) for (int l = 0; l < 2000; l++) if (why_n[l]) printf("reject at line %d: %u\n", l, why_n[l]);
-    printf("%s: %u of %u achievements compiled, %u memrefs, %u conditions, %u groups: blob %u bytes + state %u\n",
-           argv[1], n_ach, total, n_mem, n_cond, n_set, size, rac_state_size((rac_hdr *)blob));
+        "0xH000014=0_P:0xH000015=1", "0xH000016=0SR:0xH000017=1S0xH000018=0",
+        "O:0xH100010=1_0xH100011=2.3.", "C:0xH100012=1_C:0xH100013=2_0xH100014=3.9._R:0xH100015=7",
+        "C:0xH100012=1_D:0xH100013=2_0xH100014=3.4.", "Z:0xH100016=1_0xH100017=2.6.",
+        "Z:0xH100016=1_N:0xH100017=2.3._0xH100018=1.2.", "O:0xH100010=1_N:0xH100011=2_C:0xH100018=1.3._M:0xH100019=1.5.",
+        "Q:0xH100010=1_M:0xH100011=2.3.", "fF100020>f1.5_fF100020<f2.5", "fF100020=2_dfF100020!=2", "fF100024>=fF100020_0xH100010=1",
+        "A:0xH100028/3_0xH100029=2_0xH100010=1", "A:0xH100028%5_0=3_0xH100011=1", "I:0xX100030_fF000008>f10.5"};
+    int n_synth = sizeof(synth) / sizeof(*synth), n_ok;
+    for (int i = 0; i < n_synth; i++)
+        in[n_in].id = 9000 + i, in[n_in++].memaddr = synth[i];
+    uint32_t size;
+    uint8_t *blob = racc_compile(in, n_in, 1 << 20, &size, &n_ok, taken);
+    if (blob == NULL)
+        return puts("nothing compiled"), 1;
+    for (int i = 0, k = 0; i < n_in; i++)
+        if (taken[i])
+            rc_runtime_activate_achievement(rt, in[i].id, in[i].memaddr, NULL, 0), k += i >= n_in - n_synth;
+        else if (i >= n_in - n_synth)
+            return printf("synthetic \"%s\" left out (racc.c:%d)\n", in[i].memaddr, racc_why_last), 1;
+    const rac_hdr *hd = (const rac_hdr *)blob;
+    bmem = (const rac_mem *)(blob + hd->off_mem), bcond = (const rac_cond *)(blob + hd->off_cond);
+    n_mem = hd->n_mem, n_cond = hd->n_cond, n_ach = hd->n_ach;
+    void *state = calloc(1, rac_state_size(hd));
+    if (getenv("RAC_WHY")) for (int l = 0; l < RACC_WHY; l++) if (racc_why_n[l]) printf("reject at racc.c:%d: %u\n", l, racc_why_n[l]);
+    printf("%s: %d of %u achievements compiled, %u memrefs, %u conditions, %u groups: blob %u bytes + state %u\n",
+           argv[1], n_ok - n_synth, total, n_mem, n_cond, hd->n_set, size, rac_state_size(hd));
     if (argc > 4) {
         FILE *o = fopen(argv[4], "wb");
         fwrite(blob, 1, size, o);
@@ -295,9 +158,9 @@ int main(int argc, char **argv)
     for (int fr = 0; fr < frames; fr++) {
         int changes = rnd() % 4;
         if (n_cond && rnd() % 2) { // guided: make one condition (memory against a constant) true
-            const rac_cond *c = &cond[rnd() % n_cond];
-            if ((c->o1 & 3) == RAC_K_MEM && (c->o2 & 3) == RAC_K_CONST && (mem[c->a].op & 15) == RAC_M_READ) {
-                uint32_t a = mem[c->a].a & 0x3ffffff, bytes = mem[c->a].a >> 28, s = c->o1 >> 2;
+            const rac_cond *c = &bcond[rnd() % n_cond];
+            if ((c->o1 & 3) == RAC_K_MEM && (c->o2 & 3) == RAC_K_CONST && (bmem[c->a].op & 15) == RAC_M_READ) {
+                uint32_t a = bmem[c->a].a & 0x3ffffff, bytes = bmem[c->a].a >> 28, s = c->o1 >> 2;
                 uint32_t want = c->b + (c->op == RAC_NE || c->op == RAC_GT ? 1 : c->op == RAC_LT ? -1 : 0);
                 uint32_t v = peek_rac(a, bytes);
                 if (s >= RAC_S_BIT0 && s <= RAC_S_BIT7)
@@ -311,26 +174,26 @@ int main(int argc, char **argv)
         }
         if (n_mem && rnd() % 2) { // a pointer chain (AddAddress): a plausible pointer, a constant where it points
             uint32_t m = rnd() % n_mem, q = 0, i = m;
-            if ((mem[m].op & 15) == RAC_M_INDIRECT) {
-                if ((mem[m].o2 & 3) == RAC_K_CONST) q = mem[m].b;
-                while ((mem[i].op & 15) != RAC_M_READ && (mem[i].o1 & 3) != RAC_K_CONST && i != mem[i].a)
-                    i = mem[i].a; // down the parents to the memory the pointer is read from
-                if ((mem[i].op & 15) == RAC_M_READ) {
-                    uint32_t a = mem[i].a & 0x3ffffff, ptr = (0x100000 + rnd() % 0xe00000) & ~3u, t;
-                    for (uint32_t b = 0; b < (mem[i].a >> 28); b++)
+            if ((bmem[m].op & 15) == RAC_M_INDIRECT) {
+                if ((bmem[m].o2 & 3) == RAC_K_CONST) q = bmem[m].b;
+                while ((bmem[i].op & 15) != RAC_M_READ && (bmem[i].o1 & 3) != RAC_K_CONST && i != bmem[i].a)
+                    i = bmem[i].a; // down the parents to the memory the pointer is read from
+                if ((bmem[i].op & 15) == RAC_M_READ) {
+                    uint32_t a = bmem[i].a & 0x3ffffff, ptr = (0x100000 + rnd() % 0xe00000) & ~3u, t;
+                    for (uint32_t b = 0; b < (bmem[i].a >> 28); b++)
                         ram[(a + b) & 0x1ffffff] = ptr >> 8 * b;
-                    t = ptr + q, ram[t & 0x1ffffff] = n_consts ? consts[rnd() % n_consts] : rnd();
+                    t = ptr + q, ram[t & 0x1ffffff] = n_cond ? bcond[pick_const()].b : rnd();
                 }
             }
         }
         for (int k = 0; k < changes && n_mem; k++) {
-            uint32_t m = rnd() % n_mem, a = mem[m].a & 0x3ffffff, r = rnd() % 8, v;
-            if ((mem[m].op & 15) != RAC_M_READ)
+            uint32_t m = rnd() % n_mem, a = bmem[m].a & 0x3ffffff, r = rnd() % 8, v;
+            if ((bmem[m].op & 15) != RAC_M_READ)
                 continue;
-            if (r < 4 && n_consts) v = consts[rnd() % n_consts];
+            if (r < 4 && n_cond) v = bcond[pick_const()].b;
             else if (r < 6) v = peek_rac(a, 4) + (rnd() % 3) - 1;
             else v = rnd();
-            for (uint32_t b = 0; b < (mem[m].a >> 28); b++)
+            for (uint32_t b = 0; b < (bmem[m].a >> 28); b++)
                 ram[(a + b) & 0x1ffffff] = v >> 8 * b;
             if (rnd() % 16 == 0) ram[rnd() % (1 << 25)] = rnd(); // noise
         }
@@ -346,7 +209,7 @@ int main(int argc, char **argv)
                 rc_update_memref_values(rc_trigger_get_memrefs(trig_rc[k]), &es);
             for (uint32_t i = 0; i < n_mem; i++)
                 if (((uint32_t *)state)[2 * i] != map_rc[i]->value.value && bad++ < 5)
-                    printf("frame %d: memref %u (op %u) rac %08x rcheevos %08x\n", fr, i, mem[i].op,
+                    printf("frame %d: memref %u (op %u) rac %08x rcheevos %08x\n", fr, i, bmem[i].op,
                            ((uint32_t *)state)[2 * i], map_rc[i]->value.value);
             mismatches += bad > mem_bad, mem_bad = bad;
         }
