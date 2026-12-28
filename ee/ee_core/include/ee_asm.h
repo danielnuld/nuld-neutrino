@@ -51,7 +51,7 @@ static inline u32 _ee_disable_bpc() {
     return val;
 }
 static inline void _ee_enable_bpc(u32 val) {
-    _ee_mtbpc(val);
+    _ee_mtbpc(val & ~7); // NULD: without the latched status bits (DWB, DRB, IAB)
     _ee_sync_p();
 }
 

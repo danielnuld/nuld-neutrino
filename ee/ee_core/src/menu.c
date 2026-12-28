@@ -19,7 +19,7 @@
 #define MENU_TEST 0
 #endif
 
-void GSM_GetDisplay(u64 out[6]); // gsm_api.c (patch_neutrino.py step 5)
+void GSM_GetDisplay(u64 out[7]); // gsm_api.c (patch_neutrino.py step 5)
 
 #define D1_CHCR   ((vu32 *)0x10009000)
 #define D1_MADR   ((vu32 *)0x10009010)
@@ -225,7 +225,7 @@ int Box_Drawable(void) // VBLANK handler: no transfer of the game's to the GS un
 // box_w x box_h over the shown frame, centred (top: near its top). 0 when it cannot be drawn: resume at once
 static int box_open(int top)
 {
-    u64 gs[6]; // DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2
+    u64 gs[7]; // DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2, BGCOLOR
     GSM_GetDisplay(gs);
     int c1 = (gs[2] & 1) != 0; // circuit 1 first, as the PCRTC shows it on top
     u64 fb = c1 ? gs[0] : gs[1], disp = c1 ? gs[3] : gs[4];

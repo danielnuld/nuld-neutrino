@@ -3,6 +3,7 @@
 
 
 void EnableGSM(void);
+void GSM_Rearm(void);
 
 
 #endif

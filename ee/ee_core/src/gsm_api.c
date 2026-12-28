@@ -13,6 +13,7 @@
 #include "ee_regs.h"
 #include "ee_debug.h"
 #include "ee_exception_l2.h"
+#include "gsm_decode.h"
 
 #define MAKE_J(func) (u32)((0x02 << 26) | (((u32)func) / 4)) // Jump (MIPS instruction)
 #define NOP          0x00000000                              // No Operation (MIPS instruction)
@@ -71,44 +72,10 @@ struct gsm_state {
     u64 last_dispfb2;
     u64 last_pmode;
     u64 last_smode2;
+    u64 last_bgcolor; // NULD: the beam menu paints with it
+    u32 lost; // NULD: an access the handler does not emulate disarmed the breakpoints (GSM_Rearm)
 };
 static struct gsm_state state = {NULL};
-
-enum MIPS_OP {
-    MOP_SPECIAL = 0x00,
-    MOP_REGIMM  = 0x01,
-    MOP_J       = 0x02,
-    MOP_JAL     = 0x03,
-    MOP_BEQ     = 0x04,
-    MOP_BNE     = 0x05,
-    MOP_BLEZ    = 0x06,
-    MOP_BGTZ    = 0x07,
-    MOP_COP1    = 0x11,
-    MOP_BEQL    = 0x14,
-    MOP_BNEL    = 0x15,
-    MOP_BLEZL   = 0x16,
-    MOP_BGTZL   = 0x17,
-    MOP_MMI     = 0x1C,
-    MOP_LD      = 0x37,
-    MOP_SD      = 0x3f
-};
-
-enum MIPS_OP_SPECIAL {
-    MOPS_SLL  = 0x00,
-    MOPS_JR   = 0x08,
-    MOPS_JALR = 0x09
-};
-
-enum MIPS_OP_IMM {
-    MOPI_BLTZ    = 0x00,
-    MOPI_BGEZ    = 0x01,
-    MOPI_BLTZL   = 0x02,
-    MOPI_BGEZL   = 0x03,
-    MOPI_BLTZAL  = 0x10,
-    MOPI_BGEZAL  = 0x11,
-    MOPI_BLTZALL = 0x12,
-    MOPI_BGEZALL = 0x13,
-};
 
 /*
  * MAGH is 2x smaller for 480p/576p
@@ -298,6 +265,13 @@ static void update_scaling(struct gsm_state *pstate)
     pstate->VCKDiv = pstate->game.vck / pstate->gsm.vck;
 }
 
+static inline void gsm_arm(struct gsm_state *pstate)
+{
+    // For FIELD flipping we need to also set a breakpoint for reading (NULD: not in capture-only mode)
+    u32 dre = pstate->GsmCompMode != EECORE_GSM_COMP_NONE && pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE ? EE_BPC_DRE : 0;
+    _ee_enable_bpc(dre | EE_BPC_DWE | EE_BPC_DUE | EE_BPC_DKE);
+}
+
 /*
  * Exception Level 2 handler
  *   Status.ERL = 1
@@ -313,52 +287,38 @@ static void update_scaling(struct gsm_state *pstate)
 void el2_c_handler(ee_registers_t *regs)
 {
     struct gsm_state *pstate = _TO_KSEG0(&state);
-    u32 cop0_Cause = _ee_mfc0(EE_COP0_Cause);
-    u32 cop0_ErrorEPC = _ee_mfc0(EE_COP0_ErrorEPC);
-
-    // Check for debug exception
-    if (M_EE_GET_CAUSE_EXC2(cop0_Cause) != EE_EXC2_DBG) {
-        _ee_disable_bpc();
-        BGERROR(COLOR_FUNC_GSM, 1);
-        return;
-    }
-
-    // Get the instruction that triggered the exception
-    u32 instr;
-    if (cop0_Cause & EE_CAUSE_BD2)
-        instr = *(u32*)(cop0_ErrorEPC + 4); // Branch delay slot
-    else
-        instr = *(u32*)(cop0_ErrorEPC);
-
-    // Decode the instruction
-    u32 op  = (instr >> 26) & 0x003f;
-    u32 rs  = (instr >> 21) & 0x001f;
-    u32 rt  = (instr >> 16) & 0x001f;
-    u32 imm = (instr      ) & 0xffff;
-    u64 *dest = NULL;
-    u64 *source = NULL;
-    u64 value = 0;
-    if (op == MOP_SD) {
-        value  = (u64)regs->gpr[rt];
-        dest   = (u64*)((u32)regs->gpr[rs] + imm);
-    } else if (op == MOP_LD) {
-        source = (u64*)((u32)regs->gpr[rs] + imm);
-    } else {
-        _ee_disable_bpc();
-        BGERROR(COLOR_FUNC_GSM, 2);
-        return;
-    }
+    u32 cause = _ee_mfc0(EE_COP0_Cause);
+    u32 epc   = _ee_mfc0(EE_COP0_ErrorEPC);
+    int bd    = (cause & EE_CAUSE_BD2) != 0;
 
     // Disable breakpoint while handling GS registers
     u32 bpc_save = _ee_disable_bpc();
 
-    // Process LD instruction (read from register)
-    switch((u32)source & 0x1fffffff) {
-        case (u32)GS_REG_CSR:
+    // Decode the instruction, and the branch whose delay slot it is in
+    const u32 *code = (const u32 *)(epc & 0x80000000 ? epc : epc & 0x1fffffff); // kuseg is unmapped here
+    gsm_access_t a;
+    u32 new_pc = epc + 4, link = 0;
+    if (M_EE_GET_CAUSE_EXC2(cause) != EE_EXC2_DBG || !gsm_access(code[bd], &a) ||
+        (bd && !gsm_branch(epc, code[0], regs, code[0] >> 26 == 0x11 ? _ee_cfc1_r31() : 0, &new_pc, &link))) {
+        if (pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE)
+            BGERROR(COLOR_FUNC_GSM, 2);
+        // NULD: capture only: nothing changed yet, so the CPU runs it again, with the breakpoints off until GSM_Rearm
+        pstate->lost = 1;
+        return;
+    }
+    if (link)
+        GPR(regs, link) = (s32)(epc + 8);
+
+    u32 rt   = (code[bd] >> 16) & 31;
+    u32 addr = ((u32)GPR(regs, (code[bd] >> 21) & 31) + (s16)code[bd]) & 0x1fffffff & (a.size == 16 ? ~15 : ~0);
+    vu64 *reg = _TO_KSEG1(addr & ~7);
+
+    if (!a.store) {
+        u64 v = *reg;
+        if ((addr & ~7) == (u32)GS_REG_CSR) {
             // Emulate field flipping
-            u64 csr = *source;
-            u32 VSINT = (csr >> 3) & 1;
-            u32 FIELD_emu = (csr >> 13) & 1;
+            u32 VSINT = (v >> 3) & 1;
+            u32 FIELD_emu = (v >> 13) & 1;
 
             if (pstate->GsmCompMode == EECORE_GSM_COMP_1) {
                 //
@@ -368,7 +328,7 @@ void el2_c_handler(ee_registers_t *regs)
                     pstate->VSINTCount++;
                     // ACK the VSYNC interrupt
                     // Normally the game would do this!
-                    *GS_REG_CSR = (1 << 3);
+                    *reg = (1 << 3);
                 }
                 FIELD_emu = pstate->VSINTCount & 1;
             } else if (pstate->GsmCompMode == EECORE_GSM_COMP_2) {
@@ -387,48 +347,41 @@ void el2_c_handler(ee_registers_t *regs)
             }
 
             // Insert emulated FIELD bit
-            csr = (csr & ~(1<<13)) | FIELD_emu << 13;
+            v = (v & ~(1ull<<13)) | FIELD_emu << 13;
             // Store old value
             pstate->VSINTPrev = VSINT;
-            // Return emulated CSR
-            regs->gpr[rt] = csr;
-            break;
-        case 0:
-            break;
-        case (u32)GS_REG_PMODE:
-        case (u32)GS_REG_SMODE2:
-        case (u32)GS_REG_DISPLAY1:
-        case (u32)GS_REG_DISPLAY2:
-        case (u32)GS_REG_SIGLBLID:
-            regs->gpr[rt] = *source;
-            break;
-        default:
-            if (((u32)source & 0x1fffef0f) == 0x12000000) { // ORBIT: wider mask, pass through
-                regs->gpr[rt] = *source;
+        }
+        if (rt) {
+            GPR(regs, rt) = gsm_extract(v, addr, &a);
+            if (a.size == 16) // lq: a register has no upper half
+                (&GPR(regs, rt))[1] = 0;
+        }
+    } else {
+        u64 val = GPR(regs, rt), *last = NULL, *shown = NULL;
+        int gsm = pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE; // else capture only
+        switch (addr & ~7) {
+            case (u32)GS_REG_PMODE:    last = &pstate->last_pmode; break;
+            case (u32)GS_REG_SMODE2:   last = &pstate->last_smode2; break;
+            case (u32)GS_REG_DISPFB1:  last = &pstate->last_dispfb1; break;
+            case (u32)GS_REG_DISPFB2:  last = &pstate->last_dispfb2; break;
+            case (u32)GS_REG_DISPLAY1: last = shown = &pstate->last_display1; break;
+            case (u32)GS_REG_DISPLAY2: last = shown = &pstate->last_display2; break;
+            case (u32)GS_REG_BGCOLOR:  last = &pstate->last_bgcolor; break;
+            case (u32)GS_REG_CSR:
+                // Detect ACK of VSINT interrupt
+                if (gsm_merge(0, val, addr, a.size) & (1 << 3))
+                    pstate->VSINTPrev = 0;
                 break;
-            }
-            BGERROR(COLOR_FUNC_GSM, 3);
-    }
+        }
+        if (last)
+            *last = gsm_merge(*last, val, addr, a.size);
 
-    // Process SD instruction (write to register)
-    switch((u32)dest & 0x1fffffff) {
-        case (u32)GS_REG_DISPLAY1:
-            pstate->last_display1 = value;
-            *dest = pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE ? value : mod_DISPLAY(pstate, value);
-            break;
-        case (u32)GS_REG_DISPLAY2:
-            pstate->last_display2 = value;
-            *dest = pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE ? value : mod_DISPLAY(pstate, value);
-            break;
-        case (u32)GS_REG_SMODE2:
-            pstate->last_smode2 = value; // ORBIT
-            if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) { // ORBIT: capture only
-                *dest = value;
-                break;
-            }
+        if (gsm && shown) {
+            *reg = mod_DISPLAY(pstate, *shown);
+        } else if (gsm && last == &pstate->last_smode2) {
             // Store game requested mode
-            pstate->game.interlace = (value     ) & 1; // Switching modes is only possible using SetGsCrt ???
-            pstate->game.ffmd      = (value >> 1) & 1;
+            pstate->game.interlace = (*last     ) & 1; // Switching modes is only possible using SetGsCrt ???
+            pstate->game.ffmd      = (*last >> 1) & 1;
             if (pstate->game.interlace == 1) {
                 pstate->gsm.ffmd = pstate->game.ffmd;
             }
@@ -439,37 +392,15 @@ void el2_c_handler(ee_registers_t *regs)
             if (pstate->last_display2 != 0)
                 *GS_REG_DISPLAY2 = mod_DISPLAY(pstate, pstate->last_display2);
 
-            *dest = GS_SET_SMODE2(pstate->gsm.interlace, pstate->gsm.ffmd, 0);
-            break;
-        case (u32)GS_REG_CSR:
-            // Detect ACK of VSINT interrupt
-            if (value & (1 << 3))
-                pstate->VSINTPrev = 0;
-            *dest = value;
-            break;
-        case 0:
-            break;
-        case (u32)GS_REG_PMODE:
-            pstate->last_pmode = value; // ORBIT
-            *dest = value;
-            break;
-        case (u32)GS_REG_DISPFB1: // ORBIT: the shown frame, for the in-game menu
-            pstate->last_dispfb1 = value;
-            *dest = value;
-            break;
-        case (u32)GS_REG_DISPFB2:
-            pstate->last_dispfb2 = value;
-            *dest = value;
-            break;
-        case (u32)GS_REG_SIGLBLID:
-            *dest = value;
-            break;
-        default:
-            if (((u32)dest & 0x1fffef0f) == 0x12000000) { // ORBIT: the rest of the wider mask passes through
-                *dest = value;
-                break;
-            }
-            BGERROR(COLOR_FUNC_GSM, 4);
+            *reg = GS_SET_SMODE2(pstate->gsm.interlace, pstate->gsm.ffmd, 0);
+        } else if (a.size >= 8) // as the game wrote it, in its own width
+            *reg = val;
+        else if (a.size == 4)
+            *(vu32 *)_TO_KSEG1(addr) = val;
+        else if (a.size == 2)
+            *(vu16 *)_TO_KSEG1(addr) = val;
+        else
+            *(vu8 *)_TO_KSEG1(addr) = val;
     }
 
     // Make sure data is written to RAM
@@ -478,121 +409,6 @@ void el2_c_handler(ee_registers_t *regs)
     // Restore breakpoints
     _ee_enable_bpc(bpc_save);
 
-    // Advance PC
-    u32 new_pc;
-    if (cop0_Cause & EE_CAUSE_BD2) {
-        // Branch delay slot, emulate the branch instruction
-        u32 branch_instr = *(u32*)(cop0_ErrorEPC);
-        // Decode the instruction
-            op  = (branch_instr >> 26) & 0x003f; // OP
-            rs  = (branch_instr >> 21) & 0x001f; // Register source
-            rt  = (branch_instr >> 16) & 0x001f; // Register temp
-        u32 ops = (branch_instr      ) & 0x003f; // Special OP
-        s32 offset = (branch_instr & 0xffff);
-        if (offset & 0x8000) {
-            // Negative
-            offset = ~((offset^0xffff) + 1) + 1;
-        }
-        u32 instr_index = (branch_instr << 2) & 0x0fffffff;
-        int rlo; // Result of logical operation
-
-        switch (op) {
-            case MOP_SPECIAL:
-                switch (ops) {
-                    case MOPS_JALR:
-                        regs->gpr[31] = cop0_ErrorEPC + 8;
-                        new_pc = regs->gpr[rs];
-                        break;
-                    case MOPS_JR:
-                        new_pc = regs->gpr[rs];
-                        break;
-                    default:
-                        _ee_disable_bpc();
-                        BGERROR(COLOR_FUNC_GSM, 5);
-                }
-                break;
-            case MOP_REGIMM:
-                switch (rt) {
-                    case MOPI_BLTZ:
-                    case MOPI_BLTZL:
-                        rlo = regs->gpr[rs] < 0;
-                        goto handle_rlo;
-                    case MOPI_BGEZ:
-                    case MOPI_BGEZL:
-                        rlo = regs->gpr[rs] >= 0;
-                        goto handle_rlo;
-                    case MOPI_BLTZAL:
-                    case MOPI_BLTZALL:
-                        regs->gpr[31] = cop0_ErrorEPC + 8;
-                        rlo = regs->gpr[rs] < 0;
-                        goto handle_rlo;
-                    case MOPI_BGEZAL:
-                    case MOPI_BGEZALL:
-                        regs->gpr[31] = cop0_ErrorEPC + 8;
-                        rlo = regs->gpr[rs] >= 0;
-                        goto handle_rlo;
-                    default:
-                        _ee_disable_bpc();
-                        BGERROR(COLOR_FUNC_GSM, 6);
-                }
-                break;
-            case MOP_COP1:
-                {
-                    u32 fcr31 = _ee_cfc1_r31();
-                    if ((branch_instr & 0x03ff0000) == 0x01000000) {
-                        // BC1F - Branch on FP False
-                        rlo = (fcr31 & 0x00800000) ? 0 : 1;
-                    } else if ((branch_instr & 0x03ff0000) == 0x01010000) {
-                        // BC1T - Branch on FP True
-                        rlo = (fcr31 & 0x00800000) ? 1 : 0;
-                    } else {
-                        // Keep compiler happy
-                        rlo = 0;
-                    }
-                }
-                goto handle_rlo;
-                break;
-            case MOP_J:
-                new_pc = instr_index;
-                break;
-            case MOP_JAL:
-                regs->gpr[31] = cop0_ErrorEPC + 8;
-                new_pc = instr_index;
-                break;
-            case MOP_BEQ:
-            case MOP_BEQL:
-                rlo = regs->gpr[rs] == regs->gpr[rt];
-                goto handle_rlo;
-            case MOP_BNE:
-            case MOP_BNEL:
-                rlo = regs->gpr[rs] != regs->gpr[rt];
-                goto handle_rlo;
-            case MOP_BLEZ:
-            case MOP_BLEZL:
-                rlo = regs->gpr[rs] <= 0;
-                goto handle_rlo;
-            case MOP_BGTZ:
-            case MOP_BGTZL:
-                rlo = regs->gpr[rs] > 0;
-                goto handle_rlo;
-            default:
-                _ee_disable_bpc();
-                BGERROR(COLOR_FUNC_GSM, 7);
-        }
-
-        goto handle_rlo_done;
-handle_rlo:
-        if (rlo)
-            new_pc = cop0_ErrorEPC + 4 + offset * 4;
-        else
-            new_pc = cop0_ErrorEPC + 8;
-handle_rlo_done:
-
-    } else {
-        // Normal instruction (no branch delay slot)
-        // Advance to next instruction
-        new_pc = cop0_ErrorEPC + 4;
-    }
     _ee_mtc0(EE_COP0_ErrorEPC, new_pc);
     _ee_sync_p();
 }
@@ -618,6 +434,16 @@ static void hook_SetGsCrt(short int interlace, short int mode, short int ffmd)
 
     // Set GSM state (default game state)
     pstate->gsm = pstate->game;
+
+    // NULD: capture only: every mode reaches the BIOS as it came in, also the ones GSM does not handle (an in-game
+    // 480p switch), with the breakpoints off: trapped, the BIOS's writes lost the picture (launcher issue 87)
+    if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) {
+        _ee_disable_bpc();
+        pstate->org_SetGsCrt(interlace, mode, ffmd);
+        pstate->last_smode2 = GS_SET_SMODE2(interlace, ffmd, 0); // what the BIOS just wrote
+        gsm_arm(pstate);
+        return;
+    }
 
     // Only NTSC(2) and PAL(3) modes are supported
     if ((pstate->game.mode != 2) && (pstate->game.mode != 3))
@@ -672,12 +498,7 @@ static void hook_SetGsCrt(short int interlace, short int mode, short int ffmd)
     }
 
     // Enable breakpoints
-    if (pstate->GsmCompMode != EECORE_GSM_COMP_NONE) {
-        // For FIELD flipping we need to also set a breakpoint for reading
-        _ee_enable_bpc(EE_BPC_DRE | EE_BPC_DWE | EE_BPC_DUE | EE_BPC_DKE);
-    } else {
-        _ee_enable_bpc(EE_BPC_DWE | EE_BPC_DUE | EE_BPC_DKE);
-    }
+    gsm_arm(pstate);
 }
 
 void EnableGSM(void)
@@ -689,11 +510,9 @@ void EnableGSM(void)
     pstate->GsmCompMode  = eec.GsmCompMode;
     pstate->flags        = eec.flags;
 
-    // Hook SetGsCrt (ORBIT: not in capture-only mode)
-    if (pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE) {
-        pstate->org_SetGsCrt = GetSyscallHandler(__NR_SetGsCrt);
-        SetSyscall(__NR_SetGsCrt, (void *)(((u32)(hook_SetGsCrt) & ~0xE0000000) | 0x80000000));
-    }
+    // Hook SetGsCrt
+    pstate->org_SetGsCrt = GetSyscallHandler(__NR_SetGsCrt);
+    SetSyscall(__NR_SetGsCrt, (void *)(((u32)(hook_SetGsCrt) & ~0xE0000000) | 0x80000000));
 
     // Make sure no exceptions are generated
     _ee_disable_bpc();
@@ -722,8 +541,8 @@ void EnableGSM(void)
     } else {
         _ee_mtdabm(0x1fffff0f); // ORBIT: was 0x1fffff5f
     }
-    if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) // ORBIT: no SetGsCrt hook arms it later
-        _ee_enable_bpc(EE_BPC_DWE | EE_BPC_DUE | EE_BPC_DKE);
+    if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) // NULD: capture from the start, not from the first SetGsCrt
+        gsm_arm(pstate);
 }
 
 void DisableGSM(void)
@@ -733,12 +552,19 @@ void DisableGSM(void)
     // Make sure no exceptions are generated
     _ee_disable_bpc();
     // Restore syscalls
-    if (pstate->org_SetGsCrt != NULL) // ORBIT: not hooked in capture-only mode
+    if (pstate->org_SetGsCrt != NULL) // NULD: only if EnableGSM ran
         SetSyscall(__NR_SetGsCrt, pstate->org_SetGsCrt);
 }
 
-// ORBIT: the game's latest writes (0 = not seen yet): DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2
-void GSM_GetDisplay(u64 out[6])
+// NULD: igr.c, every VBLANK: capture again after an access that el2_c_handler left to the CPU
+void GSM_Rearm(void)
+{
+    if (state.lost)
+        state.lost = 0, gsm_arm(&state);
+}
+
+// ORBIT: the game's latest writes (0 = not seen yet): DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2, BGCOLOR
+void GSM_GetDisplay(u64 out[7])
 {
     out[0] = state.last_dispfb1;
     out[1] = state.last_dispfb2;
@@ -746,4 +572,5 @@ void GSM_GetDisplay(u64 out[6])
     out[3] = state.last_display1;
     out[4] = state.last_display2;
     out[5] = state.last_smode2;
+    out[6] = state.last_bgcolor;
 }
