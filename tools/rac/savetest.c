@@ -67,6 +67,13 @@ static void save_check(void)
     assert(ra_save_due(&s));
     iop = s.b, module_run(0);
     assert(!ra_save_due(&s) && s.saved == 1 && disk.e[0].id == 1);
+    // pending (a box waits for it) from the unlock to the answer, but not without a file or module, nor in a retry's wait
+    assert(!ra_save_pending(&s)), ra_save_add(&s, 9), assert(ra_save_pending(&s));
+    s.b.p.session = 0, assert(!ra_save_pending(&s)), s.b.p.session = 7;
+    assert(ra_save_due(&s) && ra_save_pending(&s));
+    iop = s.b, module_run(1), assert(ra_save_pending(&s) && !ra_save_due(&s) && !ra_save_pending(&s));
+    ra_save_iop_reset(&s), assert(!ra_save_pending(&s)), module_boot(), assert(ra_save_pending(&s));
+    start(), module_boot(), ra_save_add(&s, 1), assert(ra_save_due(&s)), iop = s.b, module_run(0), assert(!ra_save_due(&s));
     // an unlock while the block is on its way: torn, never on the disk, sent again at once
     ra_save_add(&s, 2);
     assert(ra_save_due(&s));

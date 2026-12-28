@@ -52,6 +52,11 @@ void RA_IopReset(void) // the modules' buffers die with the IOP: no DMA to them 
         ra_save_iop_reset(SAVE);
 }
 
+int RA_Saving(void) // a box stops the VBLANK handler, and the saving with it: igr.c waits for this first
+{
+    return eec.RaSave != NULL && ra_save_pending(SAVE);
+}
+
 int RA_OnVblank(void) // interrupt context: no waiting
 {
     u32 now = ticks(), frame_ticks = now - last_ticks, iop;

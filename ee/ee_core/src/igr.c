@@ -402,7 +402,8 @@ static int IGR_Intc_Handler(int cause)
         iChangeThreadPriority(IGR_Thread_ID, 0);
         iWakeupThread(IGR_Thread_ID);
     } else if (box_want) { // the menu or a notice, once the GS is idle (2 s at most: then anyway, as before)
-        if (Box_Drawable() || ++box_wait > 120) {
+        // and the unlocks so far are on the disk (1 s at most): the console may be turned off with the box open
+        if ((Box_Drawable() && (box_wait >= 60 || !RA_Saving())) || ++box_wait > 120) {
             menu_open = box_want, box_want = 0;
             hold_interrupts(); // this handler's VBLANK too: the menu thread reads the pad itself
             iChangeThreadPriority(IGR_Thread_ID, 0);

@@ -67,6 +67,11 @@ static inline void ra_save_iop_reset(struct ra_save *s) // the module's buffer i
     s->iop[0] = 0, s->busy = 0, s->wait = 0;
 }
 
+static inline int ra_save_pending(const struct ra_save *s) // an unlock not on the disk yet, and it can get there now
+{
+    return s->b.p.session && s->iop[0] && !s->wait && s->saved != s->b.p.count;
+}
+
 static inline int ra_save_due(struct ra_save *s) // each VBLANK the SIF1 is free: 1 = send b to iop[0] now
 {
     if (s->b.p.session == 0 || s->iop[0] == 0) // no file, no module

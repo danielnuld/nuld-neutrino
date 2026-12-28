@@ -28,6 +28,7 @@ int RA_OnVblank(void); // ra.c (phase 16b): one telemetry snapshot, from the VBL
 extern u32 ra_note_id, ra_note_points; // ra.c: the unlock RA_OnVblank reported
 
 void RAC_OnVblank(void); // ra.c: NULD route C prototype
+int RA_Saving(void); // ra.c: an unlock is on its way to the disk
 void RA_IopReset(void);  // ra.c: before each IOP reset, the game's or ours
 
 #endif
