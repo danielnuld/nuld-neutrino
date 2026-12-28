@@ -205,7 +205,7 @@ static void render_line(u8 *d, u32 y) // box line y into d
 static int vram_write(void) // on the IGR thread (IGR_STACK_SIZE): the packet is ~1.7 KB of its stack
 {
     u32 packet[PACKET_WORDS] __attribute__((aligned(64)));
-    u32 chcr = *D1_CHCR;
+    u32 chcr = *D1_CHCR, madr = *D1_MADR, qwc = *D1_QWC;
     u32 line = box_w * bpp, qw = line / 16;
     int ok = 1;
     for (u32 y = 0; ok && y < box_h; y++) {
@@ -214,15 +214,19 @@ static int vram_write(void) // on the IGR thread (IGR_STACK_SIZE): the packet is
         render_line((u8 *)(packet + n * 4), y);
         ok = vif1_send(packet, n + qw);
     }
+    *D1_MADR = madr;
+    *D1_QWC = qwc; // what a stuck upload left would go out before the game's next chain
     *D1_CHCR = chcr;
     asm volatile("sync.l");
     return ok;
 }
 
-int Box_Drawable(void) // no transfer of the game's to the GS under way (its paths idle), and the DMAC runs
+// no transfer of the game's to the GS under way (its paths idle), the DMAC runs, and stall control (D_CTRL STD) does not
+// hold channel 1
+int Box_Drawable(void)
 {
     return !(*D1_CHCR & CHCR_STR) && !(*D2_CHCR & CHCR_STR) && !(*VIF1_STAT & VIF_NOT_IDLE) &&
-           !(*GIF_STAT & GIF_NOT_IDLE) && (*D_CTRL & 1) && !(*D_ENABLER & 0x10000);
+           !(*GIF_STAT & GIF_NOT_IDLE) && (*D_CTRL & 1) && (*D_CTRL & 0xc0) != 0x40 && !(*D_ENABLER & 0x10000);
 }
 
 // box_w x box_h over the shown frame, centred (top: near its top). 0 when it cannot be drawn. The game is paused: what
@@ -306,14 +310,18 @@ static void beam_close(void) // the game's PMODE and BGCOLOR back (write only: a
     u64 gs[7];
     GSM_GetDisplay(gs);
     *GS_REG_BGCOLOR = gs[6];
-    // PMODE never seen: the circuits whose DISPFB was, blended as Sony's libgraph does; 0x66 is its default (circuit 2)
+    // PMODE never seen: the circuits whose DISPFB was (one at least: beam_open), blended as Sony's libgraph does
     *GS_REG_PMODE = gs[2] ? gs[2] : gs[0] ? 0xff65 | (gs[1] ? 2 : 0) : 0x66;
     _ee_enable_bpc(box_bpc);
 }
 
-static int beam_open(void) // 0: no sync signals, so no picture either
+static int beam_open(void) // 0: no sync signals, so no picture either, or nothing captured to give the picture back with
 {
     u32 v, h = 1, t = 0;
+    u64 gs[7];
+    GSM_GetDisplay(gs);
+    if (!(gs[0] | gs[1] | gs[2]))
+        return 0;
     box_bpc = _ee_disable_bpc();
     *GS_REG_PMODE = 0;
     int en = DIntr(); // the SIF's interrupts would stretch a line
