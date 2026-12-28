@@ -74,7 +74,9 @@ struct gsm_state {
     u64 last_bgcolor; // NULD: the beam menu paints with it
     u32 lost; // NULD: an access the handler does not emulate disarmed the breakpoints (GSM_Rearm)
 };
-static struct gsm_state state = {NULL};
+// In cache lines of its own: el2_regs, before it, is written uncached, and a dirty line of ours written back in between
+// would put old values over the game's saved HI and LO
+static struct gsm_state state __attribute__((aligned(64))) = {NULL};
 
 /*
  * MAGH is 2x smaller for 480p/576p
