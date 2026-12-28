@@ -94,6 +94,11 @@ int fhi_add_file_fd(int fhi_fid, int fd, const char *path)
     return rv;
 }
 
+int fhi_can_write(void)
+{
+    return g_ops == &ops_bd || g_ops == &ops_fileid;
+}
+
 int fhi_add_file(int fhi_fid, const char *path, int flags)
 {
     int i, fd, rv;
@@ -143,6 +148,7 @@ static int backend_bd_add_file_fd(int fhi_fid, int fd, const char *path)
 
     if ((frag->frag_start + frag->frag_count) > BDM_MAX_FRAGS) {
         printf("Too many fragments (%d)\n", frag->frag_start + frag->frag_count);
+        frag->frag_count = 0; // NULD: the unlocks' file is optional
         return -1;
     }
 

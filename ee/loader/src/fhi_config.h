@@ -21,4 +21,7 @@ int fhi_add_file_fd(int fhi_fid, int fd, const char *path);
 // Returns 0 on success, -1 on error.
 int fhi_add_file(int fhi_fid, const char *path, int flags);
 
+// 1 = the active backend's fhi_write writes (smb and nfs only read)
+int fhi_can_write(void);
+
 #endif

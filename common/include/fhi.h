@@ -6,7 +6,7 @@
 
 #include "module_config.h"
 
-#define FHI_MAX_FILES 6
+#define FHI_MAX_FILES 7
 
 #define FHI_FID_CDVD    0
 #define FHI_FID_ATA0    1
@@ -14,6 +14,7 @@
 #define FHI_FID_ATA1    3
 #define FHI_FID_MC0     4
 #define FHI_FID_MC1     5
+#define FHI_FID_RASAVE  6 // NULD: the unlocks (ra_pending.h)
 
 #ifdef _IOP
 

@@ -12,7 +12,7 @@
 
 #define MOD_ENV_LE (1<<0)
 #define MOD_ENV_EE (1<<1)
-#define DRV_MAX_MOD 20
+#define DRV_MAX_MOD 21 // NULD: one more for rasave.irx
 
 struct SModule {
     char         *sFileName;
