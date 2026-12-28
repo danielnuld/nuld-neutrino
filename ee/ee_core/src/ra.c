@@ -57,11 +57,11 @@ int RA_Saving(void) // a box stops the VBLANK handler, and the saving with it: i
     return eec.RaSave != NULL && ra_save_pending(SAVE);
 }
 
-int RA_OnVblank(void) // interrupt context: no waiting
+int RA_OnVblank(int box) // interrupt context: no waiting. box: one waits already, the next notice stays queued
 {
     u32 now = ticks(), frame_ticks = now - last_ticks, iop;
     last_ticks = now;
-    if (rac_note()) // route C: its unlocks one by one, each once the notice before it has closed
+    if (!box && rac_note()) // route C: its unlocks one by one, each once the notice before it has closed
         return 1;
     if (eec.RaMbox == NULL || ++frames <= RA_START_DELAY)
         return 0;
@@ -69,7 +69,7 @@ int RA_OnVblank(void) // interrupt context: no waiting
     iop = mb[0];
     if (iop == 0) // the agent has not said where its buffer is
         return 0;
-    if (mb[1] != note_seen) { // phase 19: the client's RAU1, passed on by the agent
+    if (!box && mb[1] != note_seen) { // phase 19: the client's RAU1, passed on by the agent
         note_seen = mb[1], ra_note_id = mb[2], ra_note_points = mb[3];
         return 1;
     }

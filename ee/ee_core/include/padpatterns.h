@@ -386,4 +386,19 @@ static u32 pad2CreateSocketpattern2_mask[] = {
     0xffffffff,
     0xffffffff};
 
+/*******************************************************
+ * NULD: the pad area itself, for a game whose open function no pattern knows. libpad >= 1.6 only: two 128-byte
+ * copies that padman writes in turn, so their frame counters (88) are one apart; both stable (112), with no request
+ * pending (113), the last read good (0) and a digital or analog pad (1). Its newer counter, 0 if b is no such area
+ */
+static inline u32 pad_area_frame(const volatile u8 *b)
+{
+    u32 f0, f1;
+    for (int i = 0; i < 256; i += 128)
+        if ((*(const volatile u32 *)(b + i + 112) & 0xffff) != 6 || b[i] != 0 || ((b[i + 1] >> 4) != 4 && (b[i + 1] >> 4) != 7))
+            return 0;
+    f0 = *(const volatile u32 *)(b + 88), f1 = *(const volatile u32 *)(b + 128 + 88);
+    return f0 + 1 == f1 ? f1 : f1 + 1 == f0 ? f0 : 0;
+}
+
 #endif /* PADPATTERNS */

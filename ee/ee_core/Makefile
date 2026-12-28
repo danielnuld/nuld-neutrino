@@ -29,9 +29,13 @@ ifeq ($(EESIO_DEBUG),1)
 EE_CFLAGS += -D__EESIO_DEBUG
 endif
 
-# NULD: a PCSX2 test of the IGR without keys (igr.c NULD_TEST, menu.c MENU_TEST); never for a release
+# NULD: a PCSX2 test of the IGR without keys (igr.c); never for a release
 ifeq ($(NULD_TEST),1)
-EE_CFLAGS += -DNULD_TEST -DMENU_TEST=1
+EE_CFLAGS += -DNULD_TEST
+endif
+
+ifeq ($(NULD_BEAM),1) # NULD: always the beam menu (menu.c), to try it on a console
+EE_CFLAGS += -DNULD_BEAM=1
 endif
 
 ifeq ($(DTL_T10000),1)

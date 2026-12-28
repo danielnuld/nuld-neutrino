@@ -403,6 +403,9 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
 
     New_Reset_Iop2(reset_pkt->arg, reset_pkt->arglen, 0);
 
+    if (IGR_Enabled() && padOpen_hooked == 0) // NULD: no known libpad in this game
+        IGR_Search();
+
     // Ignore EE still trying to complete the IOP reset
     set_reg_hook = 4;
     get_reg_hook = 1;

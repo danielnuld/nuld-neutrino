@@ -22,6 +22,8 @@
 #define __NR_ChangeThreadPriority 0x29 // NULD
 #define __NR_iChangeThreadPriority (-0x2a) // NULD
 #define __NR_GetThreadId      0x2f
+#define __NR_ReferThreadStatus 0x30 // NULD
+#define __NR__iRotateThreadReadyQueue (-0x2c) // NULD
 #define __NR_SleepThread      0x32
 #define __NR__iWakeupThread   (-0x34) // NULD
 #define __NR_SuspendThread    0x37 // NULD

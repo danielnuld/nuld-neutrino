@@ -76,8 +76,8 @@ int main(int argc, char **argv)
             EnableCheats();
         }
 
-        // Enable GSM, only possible when kernel hooks are allowed
-        if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE || eec.IgrMenuCombo) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0)) {
+        // Enable GSM, only possible when kernel hooks are allowed (NULD: capturing for the menu needs none)
+        if (eec.IgrMenuCombo || (eec.GsmVideoMode != EECORE_GSM_VMODE_NONE && (eec.flags & EECORE_FLAG_UNHOOK) == 0)) {
             DPRINTF("Enabling GSM\n");
             EnableGSM();
         }

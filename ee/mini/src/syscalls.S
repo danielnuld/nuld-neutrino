@@ -32,6 +32,8 @@
     SYSCALL SuspendThread, __NR_SuspendThread
     SYSCALL ResumeThread, __NR_ResumeThread
     SYSCALL _iWakeupThread, __NR__iWakeupThread
+    SYSCALL ReferThreadStatus, __NR_ReferThreadStatus
+    SYSCALL _iRotateThreadReadyQueue, __NR__iRotateThreadReadyQueue
     SYSCALL iSuspendThread, __NR_iSuspendThread
     SYSCALL iChangeThreadPriority, __NR_iChangeThreadPriority
     SYSCALL _iDisableIntc, __NR__iDisableIntc
