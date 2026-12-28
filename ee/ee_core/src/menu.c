@@ -6,17 +6,27 @@
   FLUSHA, leaving the game's PATH3 mask alone (OPL unmasks it, but then reboots). The pixels under it are not saved:
   the game's next frames draw over it. Saving them took 16 KB, in ee_core (phase 13/17: its BSS then ended right under
   the stack at 0x94000) or in module storage (phase 18: USB games stopped booting on the console, #12).
+
+  NULD: where the panel cannot go (the GS paths never idle, no shown frame captured, a format it cannot draw) the menu
+  is painted with the beam instead: both read circuits off, so the screen is the background colour alone, and BGCOLOR
+  changed in time with the scan. It needs neither VRAM nor the GIF.
 */
 
 #include <kernel.h>
 #include "eecore_config.h"
 #include "ee_asm.h"
 #include "igr.h"
+#include "menu_font.h"
+#include <gs_privileged.h>
 
 // 1 = when no DISPFB was captured, draw into Black's frame (FBP 0, 640 wide, CT16S). Only for PCSX2, which has no
 // data breakpoints: tools/build_neutrino.sh sets it with MENU_TEST=1. In a real game a guess could hit its textures
 #ifndef MENU_TEST // NULD_TEST builds set it (ee_core Makefile)
 #define MENU_TEST 0
+#endif
+// `make NULD_BEAM=1`: always the beam menu, to try it on a console
+#ifndef NULD_BEAM
+#define NULD_BEAM 0
 #endif
 
 void GSM_GetDisplay(u64 out[7]); // gsm_api.c (patch_neutrino.py step 5)
@@ -25,12 +35,21 @@ void GSM_GetDisplay(u64 out[7]); // gsm_api.c (patch_neutrino.py step 5)
 #define D1_MADR   ((vu32 *)0x10009010)
 #define D1_QWC    ((vu32 *)0x10009020)
 #define D2_CHCR   ((vu32 *)0x1000a000)
+#define D_CTRL    ((vu32 *)0x1000e000)
 #define D_STAT    ((vu32 *)0x1000e010)
+#define D_ENABLER ((vu32 *)0x1000f520)
+#define D_ENABLEW ((vu32 *)0x1000f590)
 #define GIF_STAT  ((vu32 *)0x10003020)
 #define VIF1_STAT ((vu32 *)0x10003c00)
 #define CHCR_STR  0x100
 #define VIF_FQC   0x1f000000
 #define GIF_BUSY  0x1f000c00 // FQC and APATH
+// Idle for good, not between two parts of a transfer. VIF1: FQC, FDR (reading the GS back), VIS VFS VSS (stalled: on an
+// i-bit whose interrupt the pause holds, or by the game), VGW, VEW (VU1 runs), VPS (inside a command). GIF: FQC, DIR,
+// APATH, OPH, P1Q P2Q P3Q (a path waits), IP3 (PATH3 cut in an image), PSE (paused by GIF_CTRL). PATH3 masked with
+// nothing queued (M3R, M3P) is idle: PATH2 goes through
+#define VIF_NOT_IDLE 0x1f80070f
+#define GIF_NOT_IDLE 0x1f001fe8
 
 #define VIF_NOP          0
 #define VIF_FLUSHA       (0x13 << 24)
@@ -64,33 +83,6 @@ static u32 box_w, box_h, box_bp, box_bw, box_psm, box_x, box_y, box_bpc, box_don
 static int notice;
 static char note_text[2][NOTE_CHARS + 1];
 
-// 5x7 ASCII 0x20-0x5f, one byte per column, bit 0 = top row (the launcher sends titles in upper case)
-static const u8 font[64][5] = {
-    {0x00, 0x00, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x5f, 0x00, 0x00}, {0x00, 0x07, 0x00, 0x07, 0x00}, {0x14, 0x7f, 0x14, 0x7f, 0x14}, //  !"#
-    {0x24, 0x2a, 0x7f, 0x2a, 0x12}, {0x23, 0x13, 0x08, 0x64, 0x62}, {0x36, 0x49, 0x56, 0x20, 0x50}, {0x00, 0x08, 0x07, 0x03, 0x00}, // $%&'
-    {0x00, 0x1c, 0x22, 0x41, 0x00}, {0x00, 0x41, 0x22, 0x1c, 0x00}, {0x2a, 0x1c, 0x7f, 0x1c, 0x2a}, {0x08, 0x08, 0x3e, 0x08, 0x08}, // ()*+
-    {0x00, 0x50, 0x30, 0x00, 0x00}, {0x08, 0x08, 0x08, 0x08, 0x08}, {0x00, 0x60, 0x60, 0x00, 0x00}, {0x20, 0x10, 0x08, 0x04, 0x02}, // ,-./
-    {0x3e, 0x51, 0x49, 0x45, 0x3e}, {0x00, 0x42, 0x7f, 0x40, 0x00}, {0x72, 0x49, 0x49, 0x49, 0x46}, {0x21, 0x41, 0x49, 0x4d, 0x33}, // 0123
-    {0x18, 0x14, 0x12, 0x7f, 0x10}, {0x27, 0x45, 0x45, 0x45, 0x39}, {0x3c, 0x4a, 0x49, 0x49, 0x31}, {0x41, 0x21, 0x11, 0x09, 0x07}, // 4567
-    {0x36, 0x49, 0x49, 0x49, 0x36}, {0x46, 0x49, 0x49, 0x29, 0x1e}, {0x00, 0x00, 0x14, 0x00, 0x00}, {0x00, 0x40, 0x34, 0x00, 0x00}, // 89:;
-    {0x00, 0x08, 0x14, 0x22, 0x41}, {0x14, 0x14, 0x14, 0x14, 0x14}, {0x00, 0x41, 0x22, 0x14, 0x08}, {0x02, 0x01, 0x59, 0x09, 0x06}, // <=>?
-    {0x3e, 0x41, 0x5d, 0x59, 0x4e}, {0x7c, 0x12, 0x11, 0x12, 0x7c}, {0x7f, 0x49, 0x49, 0x49, 0x36}, {0x3e, 0x41, 0x41, 0x41, 0x22}, // @ABC
-    {0x7f, 0x41, 0x41, 0x41, 0x3e}, {0x7f, 0x49, 0x49, 0x49, 0x41}, {0x7f, 0x09, 0x09, 0x09, 0x01}, {0x3e, 0x41, 0x41, 0x51, 0x73}, // DEFG
-    {0x7f, 0x08, 0x08, 0x08, 0x7f}, {0x00, 0x41, 0x7f, 0x41, 0x00}, {0x20, 0x40, 0x41, 0x3f, 0x01}, {0x7f, 0x08, 0x14, 0x22, 0x41}, // HIJK
-    {0x7f, 0x40, 0x40, 0x40, 0x40}, {0x7f, 0x02, 0x1c, 0x02, 0x7f}, {0x7f, 0x04, 0x08, 0x10, 0x7f}, {0x3e, 0x41, 0x41, 0x41, 0x3e}, // LMNO
-    {0x7f, 0x09, 0x09, 0x09, 0x06}, {0x3e, 0x41, 0x51, 0x21, 0x5e}, {0x7f, 0x09, 0x19, 0x29, 0x46}, {0x26, 0x49, 0x49, 0x49, 0x32}, // PQRS
-    {0x03, 0x01, 0x7f, 0x01, 0x03}, {0x3f, 0x40, 0x40, 0x40, 0x3f}, {0x1f, 0x20, 0x40, 0x20, 0x1f}, {0x3f, 0x40, 0x38, 0x40, 0x3f}, // TUVW
-    {0x63, 0x14, 0x08, 0x14, 0x63}, {0x03, 0x04, 0x78, 0x04, 0x03}, {0x61, 0x59, 0x49, 0x4d, 0x43}, {0x00, 0x7f, 0x41, 0x41, 0x41}, // XYZ[
-    {0x02, 0x04, 0x08, 0x10, 0x20}, {0x00, 0x41, 0x41, 0x41, 0x7f}, {0x04, 0x02, 0x01, 0x02, 0x04}, {0x40, 0x40, 0x40, 0x40, 0x40}, // bs]^_
-};
-
-enum { M_REBOOT, M_OFF, M_CANCEL, M_ITEMS };
-// in the notice's 5x7 font (one font, not two: ~300 bytes of ee_core's region)
-static const char *const labels[3][M_ITEMS] = { // eec.IgrLang: the launcher's [ui] idioma (phase 18): es, en, pt
-    {"REINICIAR", "APAGAR", "CANCELAR"},
-    {"RESTART", "POWER OFF", "CANCEL"},
-    {"REINICIAR", "DESLIGAR", "CANCELAR"},
-};
 #define label labels[eec.IgrLang < 3 ? eec.IgrLang : 0]
 
 // NULD colours (R, G, B): panel, border (the acid accent), item, selected item
@@ -105,23 +97,31 @@ static inline u32 ticks(void) { u32 t; asm volatile("mfc0 %0, $9" : "=r"(t)); re
 static int bpp; // bytes per pixel of the shown frame: 4 (CT32), 3 (CT24), 2 (CT16 / CT16S)
 static int sel;
 
+#define WAIT_TICKS (50u * 294912u) // 50 ms: as long as any wait for the hardware lasts
+
 static int wait_clear(vu32 *reg, u32 bits) // bounded: a stuck path must not hang the pause forever
 {
-    int i;
-    for (i = 0; i < 10000000; i++)
-        if (!(*reg & bits))
-            return 1;
-    return 0;
+    u32 t0 = ticks();
+    while (*reg & bits)
+        if (ticks() - t0 > WAIT_TICKS)
+            return 0;
+    return 1;
 }
 
-static void vif1_send(void *p, u32 qwc)
+static int vif1_send(void *p, u32 qwc) // 0: it never ended (the DMAC is off for this channel): taken back
 {
     FlushCache(0);
     *D1_QWC = qwc;
     *D1_MADR = (u32)p;
     *D1_CHCR = 0x101; // from memory, normal mode, start
     asm volatile("sync.l");
-    wait_clear(D1_CHCR, CHCR_STR);
+    if (wait_clear(D1_CHCR, CHCR_STR))
+        return 1;
+    u32 en = *D_ENABLER; // STR may only be cleared by hand with the DMAC suspended
+    *D_ENABLEW = en | 0x10000;
+    *D1_CHCR = 0;
+    *D_ENABLEW = en;
+    return 0;
 }
 
 // VIF codes + GIF A+D setup for an upload (host -> local) of data_qw qwords; returns the qwords written at p
@@ -202,32 +202,41 @@ static void render_line(u8 *d, u32 y) // box line y into d
     }
 }
 
-static void vram_write(void) // on the IGR thread (4 KB stack at 0x94000): the packet is ~1.7 KB of it
+static int vram_write(void) // on the IGR thread (IGR_STACK_SIZE): the packet is ~1.7 KB of its stack
 {
     u32 packet[PACKET_WORDS] __attribute__((aligned(64)));
     u32 chcr = *D1_CHCR;
     u32 line = box_w * bpp, qw = line / 16;
-    for (u32 y = 0; y < box_h; y++) {
+    int ok = 1;
+    for (u32 y = 0; ok && y < box_h; y++) {
         u32 n = xfer_setup(packet, (u64)box_bp << 32 | (u64)box_bw << 48 | (u64)box_psm << 56, box_x, box_y + y,
                            box_w, 1, qw);
         render_line((u8 *)(packet + n * 4), y);
-        vif1_send(packet, n + qw);
+        ok = vif1_send(packet, n + qw);
     }
     *D1_CHCR = chcr;
     asm volatile("sync.l");
+    return ok;
 }
 
-int Box_Drawable(void) // VBLANK handler: no transfer of the game's to the GS under way (its paths idle)
+int Box_Drawable(void) // no transfer of the game's to the GS under way (its paths idle), and the DMAC runs
 {
-    return !(*D1_CHCR & CHCR_STR) && !(*D2_CHCR & CHCR_STR) && !(*VIF1_STAT & VIF_FQC) && !(*GIF_STAT & GIF_BUSY);
+    return !(*D1_CHCR & CHCR_STR) && !(*D2_CHCR & CHCR_STR) && !(*VIF1_STAT & VIF_NOT_IDLE) &&
+           !(*GIF_STAT & GIF_NOT_IDLE) && (*D_CTRL & 1) && !(*D_ENABLER & 0x10000);
 }
 
-// box_w x box_h over the shown frame, centred (top: near its top). 0 when it cannot be drawn: resume at once
+// box_w x box_h over the shown frame, centred (top: near its top). 0 when it cannot be drawn. The game is paused: what
+// its DMA had left to do ends in a few ms, or never does (it waits for an interrupt or for the game's next step)
 static int box_open(int top)
 {
     u64 gs[7]; // DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2, BGCOLOR
+    for (u32 t0 = ticks(); !Box_Drawable();)
+        if (ticks() - t0 > WAIT_TICKS)
+            return 0;
     GSM_GetDisplay(gs);
-    int c1 = (gs[2] & 1) != 0; // circuit 1 first, as the PCRTC shows it on top
+    if (gs[2] && !(gs[2] & 3)) // both circuits off: the frame is not on screen
+        return 0;
+    int c1 = gs[2] ? gs[2] & 1 : gs[0] != 0; // circuit 1 first, as the PCRTC shows it on top
     u64 fb = c1 ? gs[0] : gs[1], disp = c1 ? gs[3] : gs[4];
 #if MENU_TEST
     if (!fb)
@@ -251,8 +260,6 @@ static int box_open(int top)
     box_y = ((fb >> 43) & 0x7ff) + (top && h > box_h + 32 ? 16 : (h - box_h) / 2);
 
     box_bpc = _ee_disable_bpc(); // our own register accesses must not trap into GSM
-    wait_clear(D1_CHCR, CHCR_STR);
-    wait_clear(D2_CHCR, CHCR_STR);
     // the game's own transfers are over now; a channel 1 completion it has not handled yet stays for its handler
     box_done = *D_STAT & 2;
     return 1;
@@ -270,18 +277,129 @@ static void box_close(void)
     _ee_enable_bpc(box_bpc);
 }
 
+// ---- The beam menu ----
+// Each item is a band across the whole screen, the selected one in the accent colour, so it reads even if the text's
+// horizontal timing is off. Positions are parts of a field and of a line, both measured: any video mode
+#define BEAM_TOP   28 // % of the field from its VSYNC to the first band
+#define BEAM_BAND  15 // % of the field: a band
+#define BEAM_LEFT  27 // % of the line from its HSYNC to the text. The picture is ~9-16 % to 96-98 %
+#define BEAM_WIDTH 62 // % of the line: BEAM_COLS columns
+#define BEAM_RGB(c) (rgb[c][0] | rgb[c][1] << 8 | rgb[c][2] << 16)
+#define CSR_HSINT 4
+#define CSR_VSINT 8
+
+static u32 beam_line, beam_lines; // EE cycles a line, x256; lines a field
+
+static u32 csr_edge(u32 bit) // waits for the next HSYNC / VSYNC; its time (odd), 0 if there is none
+{
+    u32 t0 = ticks();
+    *GS_REG_CSR = bit; // clears this flag only
+    asm volatile("sync.l");
+    while (!(*GS_REG_CSR & bit))
+        if (ticks() - t0 > WAIT_TICKS)
+            return 0;
+    return ticks() | 1;
+}
+
+static void beam_close(void) // the game's PMODE and BGCOLOR back (write only: as captured)
+{
+    u64 gs[7];
+    GSM_GetDisplay(gs);
+    *GS_REG_BGCOLOR = gs[6];
+    // PMODE never seen: the circuits whose DISPFB was, blended as Sony's libgraph does; 0x66 is its default (circuit 2)
+    *GS_REG_PMODE = gs[2] ? gs[2] : gs[0] ? 0xff65 | (gs[1] ? 2 : 0) : 0x66;
+    _ee_enable_bpc(box_bpc);
+}
+
+static int beam_open(void) // 0: no sync signals, so no picture either
+{
+    u32 v, h = 1, t = 0;
+    box_bpc = _ee_disable_bpc();
+    *GS_REG_PMODE = 0;
+    int en = DIntr(); // the SIF's interrupts would stretch a line
+    v = csr_edge(CSR_VSINT);
+    for (int i = 0; h && i < 64; i++) // past the vertical blank
+        h = csr_edge(CSR_HSINT);
+    for (int i = 0; h && i < 128; i++)
+        t = csr_edge(CSR_HSINT);
+    beam_line = (t - h) * 2; // 128 lines, x256
+    t = csr_edge(CSR_VSINT);
+    if (en)
+        EIntr();
+    beam_lines = beam_line < 256 * 1000 ? 0 : ((t - v) << 4) / (beam_line >> 4);
+    if (v && h && t && beam_lines >= 200) // a field has 262 lines or more
+        return 1;
+    beam_close();
+    return 0;
+}
+
+static inline void wait_until(u32 t) { while ((s32)(ticks() - t) < 0); }
+
+static void beam_field(void) // paints one field, then leaves the rest of it for the SIF and the pad
+{
+    u64 rows[M_ITEMS][7];
+    for (int i = 0; i < M_ITEMS; i++)
+        for (int r = 0; r < 7; r++)
+            rows[i][r] = beam_row(label[i], r);
+    u32 band = beam_lines * BEAM_BAND / 100, px = band / 8, top = (band - px * 7) / 2; // px lines a font row
+    u32 y = beam_lines * BEAM_TOP / 100, left = (beam_line >> 8) * BEAM_LEFT / 100;
+    u32 col = (beam_line >> 8) * BEAM_WIDTH / (100 * BEAM_COLS);
+
+    int en = DIntr();
+    csr_edge(CSR_VSINT);
+    *GS_REG_BGCOLOR = BEAM_RGB(C_PANEL);
+    u32 t0 = csr_edge(CSR_HSINT); // one HSYNC a field: the picture may shift a little, but its verticals stay straight
+    for (int i = 0; t0 && i < M_ITEMS; i++) {
+        u32 paper = i == sel ? BEAM_RGB(C_BORDER) : 0x383028, ink = i == sel ? BEAM_RGB(C_PANEL) : BEAM_RGB(C_SEL);
+        for (u32 l = 0; l < band; l++, y++) {
+            u32 t = t0 + (y * beam_line >> 8), r = (l - top) / px; // y * beam_line: a field is < 2^24 cycles
+            wait_until(t);
+            if (l < px / 2 + 1) { // a gap between bands
+                *GS_REG_BGCOLOR = BEAM_RGB(C_PANEL);
+                continue;
+            }
+            *GS_REG_BGCOLOR = paper;
+            if (r >= 7) // also above the text: l - top wraps
+                continue;
+            u64 bits = rows[i][r];
+            u32 lit = 0;
+            for (t += left; bits || lit; bits >>= 1, t += col)
+                if (lit != (u32)(bits & 1)) {
+                    lit ^= 1;
+                    wait_until(t);
+                    *GS_REG_BGCOLOR = lit ? ink : paper;
+                }
+        }
+    }
+    if (t0)
+        wait_until(t0 + (y * beam_line >> 8));
+    *GS_REG_BGCOLOR = BEAM_RGB(C_PANEL);
+    if (en)
+        EIntr();
+}
+
 // The game is paused by the caller. Returns MENU_CANCEL, MENU_REBOOT or MENU_OFF
 int Menu_Run(void)
 {
+    int panel, draw = 1;
     box_w = BOX_W, box_h = BOX_H;
-    if (!box_open(0))
+    panel = !NULD_BEAM && box_open(0);
+    if (!panel && !beam_open())
         return MENU_CANCEL;
 
     sel = M_CANCEL;
-    vram_write();
     u16 held = IGR_Buttons(), now; // the combo is still held: only new presses count
     u32 last = ticks();
     for (;;) {
+        if (!panel)
+            beam_field();
+        else if (draw && !vram_write()) { // the upload stuck: the beam goes on from here
+            box_close();
+            panel = 0;
+            if (!beam_open())
+                return MENU_CANCEL;
+        }
+        draw = 0;
         now = IGR_Buttons();
         u16 pressed = now & ~held;
         if (now != held)
@@ -293,7 +411,7 @@ int Menu_Run(void)
         }
         if (pressed & (PAD_UP | PAD_DOWN)) {
             sel = (sel + (pressed & PAD_UP ? M_ITEMS - 1 : 1)) % M_ITEMS;
-            vram_write();
+            draw = 1;
         } else if (pressed & (PAD_CIRCLE | PAD_START)) {
             sel = M_CANCEL;
             break;
@@ -302,7 +420,10 @@ int Menu_Run(void)
     }
     for (last = ticks(); IGR_Buttons() && ticks() - last < IDLE_TICKS;) // the game must not see the closing button
         ;
-    box_close();
+    if (panel)
+        box_close();
+    else
+        beam_close();
     return sel == M_REBOOT ? MENU_REBOOT : sel == M_OFF ? MENU_OFF : MENU_CANCEL;
 }
 
@@ -332,10 +453,10 @@ void Notice_Run(u32 id, u32 points)
     box_w = (20 + 12 * (n > m ? n : m) + 15) & ~15; // whole qwords per line at 2, 3 and 4 bytes a pixel
     box_h = m ? 40 : 22;                         // two rows, or the first only
     notice = 1;
-    if (box_open(1)) {
-        vram_write();
-        for (u32 t0 = ticks(); ticks() - t0 < NOTE_TICKS;)
-            ;
+    if (box_open(1)) { // else not shown: never the beam, which blacks the game out
+        if (vram_write())
+            for (u32 t0 = ticks(); ticks() - t0 < NOTE_TICKS;)
+                ;
         box_close();
     }
     notice = 0;

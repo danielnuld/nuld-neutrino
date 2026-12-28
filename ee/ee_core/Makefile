@@ -34,6 +34,10 @@ ifeq ($(NULD_TEST),1)
 EE_CFLAGS += -DNULD_TEST -DMENU_TEST=1
 endif
 
+ifeq ($(NULD_BEAM),1) # NULD: always the beam menu (menu.c), to try it on a console
+EE_CFLAGS += -DNULD_BEAM=1
+endif
+
 ifeq ($(DTL_T10000),1)
 	EE_CFLAGS += -D_DTL_T10000
 endif
