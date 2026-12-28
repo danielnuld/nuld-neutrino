@@ -140,6 +140,8 @@ void print_usage()
     printf("  -igrmenu=<mask>   ORBIT: libpad button mask that opens the in-game menu\n");
     printf("  -ra=<file>        ORBIT: RetroAchievements watch list for raagent.irx (phase 16b)\n");
     printf("  -igrlang=<es|en|pt>  ORBIT: language of the in-game menu (phase 18)\n");
+    printf("  -rac=<file>       NULD: compiled achievement set, evaluated in the game\n");
+    printf("  -racp=<file>      NULD: file its unlocks are saved to, on the game's device\n");
     printf("\n");
     printf("  --b               Break, all following parameters are passed to the ELF\n");
     printf("\n");
@@ -186,9 +188,10 @@ static void ra_read(const char *path)
     printf("ORBIT ra: %s read, %d bytes\n", path, ra_file_len);
 }
 
-// NULD route C prototype: -rac=<file>, a compiled achievement set (ee_core rac.h), read before the IOP reboot as the
-// watch list, placed after everything else in module storage with its zeroed state behind it
+// NULD route C prototype: -rac=<file>, a compiled achievement set (ee_core rac.h) and its titles, read before the IOP
+// reboot as the watch list, placed after everything else in module storage with its state behind it
 #include "../../ee_core/include/rac.h"
+#include "../../../common/include/ra_save.h"
 static const char *rac_path;
 static uint8_t *rac_file;
 static int rac_file_len;
@@ -198,30 +201,101 @@ static void rac_read(const char *path)
     if (n >= (int)sizeof(rac_hdr) && n <= 256 * 1024 && (rac_file = malloc(n)) != NULL) {
         lseek(fd, 0, SEEK_SET);
         rac_file_len = read(fd, rac_file, n);
+        if (rac_file_len != n || !rac_check(rac_file, n))
+            free(rac_file), rac_file = NULL;
     }
     if (fd >= 0)
         close(fd);
-    printf("NULD rac: %s read, %d bytes\n", path, rac_file_len);
+    printf("NULD rac: %s, %d bytes: %s\n", path, n, rac_file ? "read" : "not a compiled set, no achievements");
 }
 
-static uint8_t *rac_place(uint8_t *end)
+// -racp=<file>: ra_pending.h. Its module (ra_save.h) is read here, before the IOP reboot; the file is opened after it,
+// when the game's device is up. Whatever fails, the game starts without: its unlocks are shown, not saved
+static const char *racp_path;
+static uint32_t racp_session, racp_game;
+static void racp_module(void)
+{
+    static char args[] = "save=00000000"; // rac_place writes the address
+    struct SModule *m = &drv.mod.mod[drv.mod.count];
+    if (rac_file == NULL || drv.mod.count >= DRV_MAX_MOD)
+        return;
+    memset(m, 0, sizeof(*m));
+    m->sFileName = "rasave.irx";
+    m->args = args, m->arg_len = sizeof(args);
+    m->env = MOD_ENV_EE, m->iLoadOrder = 25; // after the fhi modules (10, 20)
+    if (module_load(m) == 0)
+        drv.mod.count++;
+}
+
+static void racp_open(const char *dvd)
+{
+    struct ra_pending p;
+    struct ra_session s;
+    struct SModule *m = modlist_get_by_name(&drv.mod, "rasave.irx");
+    const char *c = strchr(racp_path, ':');
+    int fd = -1, ok = 0;
+    if (m == NULL)
+        return;
+    // the same "device:" as the game: fhi has one device, and adding a file sets which
+    if (dvd != NULL && c != NULL && !strncmp(dvd, racp_path, c + 1 - racp_path) && fhi_can_write())
+        fd = open(racp_path, O_RDWR);
+    if (fd >= 0) {
+        ok = lseek(fd, 0, SEEK_END) == sizeof(p) + sizeof(s) && lseek(fd, 0, SEEK_SET) == 0 &&
+             read(fd, &p, sizeof(p)) == sizeof(p) && read(fd, &s, sizeof(s)) == sizeof(s) &&
+             s.magic == RA_SESSION_MAGIC && s.session != 0 && (p.magic == 0 || p.magic == RA_PENDING_MAGIC) &&
+             (p.magic == 0 || p.session != s.session || p.count == 0); // this session's unlocks, not sent: keep them
+        if (!ok)
+            close(fd);
+        else
+            ok = fhi_add_file_fd(FHI_FID_RASAVE, fd, racp_path) == 0;
+    }
+    if (ok)
+        racp_session = s.session, racp_game = s.game_id;
+    else
+        m->env = 0; // not into the game
+    printf("NULD racp: %s: unlocks %s\n", racp_path, ok ? "saved" : "NOT saved");
+}
+
+static uint8_t *rac_place(irxtab_t *tab, uint8_t *end)
 {
     const rac_hdr *h = (const rac_hdr *)rac_file;
-    uint8_t *blob = (uint8_t *)(((uint32_t)end + 63) & ~63), *state;
-    if (rac_file == NULL || rac_file_len < (int)sizeof(*h) || h->magic != RAC_MAGIC)
+    uint8_t *blob = (uint8_t *)(((uint32_t)end + 63) & ~63), *state, *top;
+    uint8_t *mark = (uint8_t *)sys.eecore.ModStorageStart + EEC_MOD_CHECKSUM_COUNT * 4096;
+    if (rac_file == NULL)
         return end;
-    state = (uint8_t *)(((uint32_t)blob + rac_file_len + 63) & ~63);
-    if ((uint32_t)(state + rac_state_size(h)) > 0x100000) { // the game's ELF starts there
+    // what changes goes past the checksum of the modules: a sum that differs at an IOP reset stops the console
+    struct ra_save *save = (struct ra_save *)(((uint32_t)blob + rac_file_len + 63) & ~63);
+    if ((uint8_t *)save < mark)
+        save = (struct ra_save *)mark;
+    state = (uint8_t *)(((uint32_t)(save + 1) + 63) & ~63);
+    top = state + rac_state_size(h);
+    if ((uint32_t)top > 0x100000) { // the game's ELF starts there
         printf("NULD rac: no room (%d + %u bytes from %p)\n", rac_file_len, (unsigned)rac_state_size(h), blob);
         return end;
     }
     memcpy(blob, rac_file, rac_file_len);
-    memset(state, 0, rac_state_size(h));
+    memset(save, 0, top - (uint8_t *)save);
+    save->b.p.magic = RA_PENDING_MAGIC, save->b.p.session = racp_session, save->b.p.game_id = racp_game;
+    for (int i = 0; i < tab->count; i++)
+        if (tab->modules[i].arg_len == 14 && !memcmp(tab->modules[i].args, "save=00000000", 14))
+            sprintf((char *)tab->modules[i].args, "save=%08x", (unsigned)(uint32_t)save);
     sys.eecore.RacBlob = blob;
     sys.eecore.RacState = state;
-    printf("NULD rac: %u achievements, %u conditions at %p, state %u bytes at %p\n", (unsigned)h->n_ach,
-           (unsigned)h->n_cond, blob, (unsigned)rac_state_size(h), state);
-    return state + rac_state_size(h);
+    sys.eecore.RaSave = (uint8_t *)save;
+    // the notice titles, at the end of the file as in the watch list: EEC_RA_TITLE bytes each, then {count, "RATL"}
+    const uint32_t *tail = (const uint32_t *)(blob + (rac_file_len & ~3) - 8);
+    uint32_t nt = 0;
+    if (!(rac_file_len & 3) && tail[1] == EEC_RA_TITLES_MAGIC && tail[0] <= (rac_file_len - sizeof(*h) - 8) / EEC_RA_TITLE) {
+        nt = tail[0];
+        uint8_t *t = (uint8_t *)tail - EEC_RA_TITLE * nt;
+        sys.eecore.RaTitles = t, sys.eecore.RaTitleCount = nt;
+        for (uint32_t i = 0; i < nt; i++, t += EEC_RA_TITLE)
+            if (t[EEC_RA_TITLE - 2]) // no NUL before the points: a longer title, cut, and no points
+                t[EEC_RA_TITLE - 1] = 0;
+    }
+    printf("NULD rac: %u achievements, %u conditions, %u titles at %p, unlocks at %p, state %u bytes to %p\n",
+           (unsigned)h->n_ach, (unsigned)h->n_cond, (unsigned)nt, blob, save, (unsigned)rac_state_size(h), top);
+    return top;
 }
 
 // ORBIT phase 16b: place the watch list at end, the mailbox and snapshot buffer past the module checksum, and write
@@ -327,6 +401,8 @@ static int parse_cmdline_args(int argc, char *argv[], int *out_iELFArgcStart)
             igr_path = &argv[i][9];
         else if (!strncmp(argv[i], "-rac=", 5)) // NULD route C prototype
             rac_path = &argv[i][5];
+        else if (!strncmp(argv[i], "-racp=", 6))
+            racp_path = &argv[i][6];
         else if (!strncmp(argv[i], "-ra=", 4)) // ORBIT phase 16b
             ra_path = &argv[i][4];
         else if (!strncmp(argv[i], "-igrlang=", 9)) // ORBIT phase 18
@@ -848,6 +924,8 @@ int main(int argc, char *argv[])
         ra_read(ra_path);
     if (rac_path != NULL) // NULD route C prototype, as the watch list
         rac_read(rac_path);
+    if (racp_path != NULL)
+        racp_module();
     mod_ee_core.sFileName = sys.eecore_elf;
     if (module_load(&mod_ee_core) < 0) {
         printf("ERROR: failed to load ee_core\n");
@@ -1103,6 +1181,9 @@ int main(int argc, char *argv[])
             return -1;
     }
 
+    if (racp_path != NULL) // NULD: the unlocks' file, last: the game's files have the fragment table first
+        racp_open(fhi_active ? sDVDFile : NULL);
+
     /*
      * PS2 Logo: determine region and whether a patch is needed.
      * Must be done before copying settings so flags are included in *set_ee_core.
@@ -1252,7 +1333,7 @@ int main(int argc, char *argv[])
     if (ra_path != NULL) // ORBIT phase 16b
         irxptr_end = ra_place(ra_path, irxtable, irxptr_end);
     if (rac_path != NULL) // NULD route C prototype
-        irxptr_end = rac_place(irxptr_end);
+        irxptr_end = rac_place(irxtable, irxptr_end);
     sys.eecore.IgrLang = igr_lang; // ORBIT phase 18 (the menu's save buffer stays in ee_core: #12)
 
     // Add simple checksum over the module data

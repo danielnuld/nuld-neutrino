@@ -385,6 +385,9 @@ static int IGR_Intc_Handler(int cause)
             box_want = 1, box_wait = 0;
     }
 
+    if (pad.action == IGR_NONE && !menu_open)
+        RAC_OnVblank(); // every VBLANK, also while a box waits for the GS: a frame it misses is a hit it misses
+
     if (pad.action != IGR_NONE) {
         int i;
         fired = 1;
@@ -405,7 +408,7 @@ static int IGR_Intc_Handler(int cause)
             iChangeThreadPriority(IGR_Thread_ID, 0);
             iWakeupThread(IGR_Thread_ID);
         }
-    } else if ((RAC_OnVblank(), RA_OnVblank()) && !menu_open) // phase 16b: achievements telemetry, one snapshot a frame
+    } else if (!menu_open && RA_OnVblank()) // phase 16b: achievements telemetry, one snapshot a frame
         box_want = 2, box_wait = 0;         // phase 19: an unlock to show
     ExitHandler();
     return 0;

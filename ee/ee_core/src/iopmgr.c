@@ -168,6 +168,7 @@ void New_Reset_Iop(const char *arg, int arglen)
 #ifdef __EESIO_DEBUG
     print_iop_args(arglen, arg);
 #endif
+    RA_IopReset(); // the reboot before this one may have loaded them again
 
     udnl_cmdlen = 0;
     if (arglen >= 10) {
@@ -335,6 +336,8 @@ void New_Reset_Iop2(const char *arg, int arglen, int eeload)
     if ((reboot1 + reboot2 + reboot3) == 0)
         return;
 
+    RA_IopReset(); // ra.c: no DMA to the modules' buffers from here on
+
     // Validate module storage
     module_checksum();
 
@@ -397,10 +400,6 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
     // ORBIT IGR: the game's code is in memory now, hook its libpad open call (as OPL syshook.c)
     if (IGR_Enabled() && padOpen_hooked == 0)
         padOpen_hooked = Install_PadOpen_Hook(0x00100000, 0x01ff0000, PADOPEN_HOOK);
-
-    // ORBIT ra.c: the agent's IOP buffer dies with this reset; no snapshot DMA until the new agent writes it
-    if (eec.RaMbox != NULL)
-        *(volatile u32 *)(0x20000000 | (u32)eec.RaMbox) = 0;
 
     New_Reset_Iop2(reset_pkt->arg, reset_pkt->arglen, 0);
 

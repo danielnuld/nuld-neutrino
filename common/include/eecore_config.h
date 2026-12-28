@@ -87,9 +87,11 @@ struct ee_core_data
     // NULD route C prototype: a compiled achievement set (rac.h) and its state, in module storage; NULL = off
     uint8_t *RacBlob;
     uint8_t *RacState;
+    uint8_t *RaSave; // its unlocks (struct ra_save, ra_save.h), next to them
 } __attribute__((packed, aligned(4)));
 
-#define EEC_RA_TITLE 32 // NULD phase 19: one notice title in the watch list's tail
+#define EEC_RA_TITLE 32 // NULD phase 19: one notice title in the watch list's tail, or the compiled set's: there the
+                        // title takes up to 26 characters and a NUL, and the last byte is the points
 #define EEC_RA_TITLES_MAGIC 0x4C544152 // "RATL": the tail's last word, after its count
 
 extern struct ee_core_data eec;

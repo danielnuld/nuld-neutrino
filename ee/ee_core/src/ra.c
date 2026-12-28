@@ -15,6 +15,7 @@
 #include "ee_asm.h"
 #include "igr.h"
 #include "ra_snap.h"
+#include "ra_save.h"
 
 #define isceSifSetDma iSifSetDma // the BIOS's interrupt-safe calls (ee/mini sifdma.h)
 #define isceSifDmaStat iSifDmaStat
@@ -29,10 +30,34 @@ static int dma_id;
 
 static inline u32 ticks(void) { u32 t; asm volatile("mfc0 %0, $9" : "=r"(t)); return t; }
 
+#define SAVE ((struct ra_save *)UNCACHED_SEG(eec.RaSave)) // the IOP writes to it: never through the cache
+#define SIF1_BUSY (*(volatile u32 *)0x1000C400 & 0x100) // D6_CHCR.STR (0x1000C000 is SIF0, always running)
+
+static int rac_note(void) // the next unlock to show, with the points from its title's last byte
+{
+    if (eec.RaSave == NULL || SAVE->shown >= SAVE->b.p.count)
+        return 0;
+    ra_note_id = SAVE->b.p.e[SAVE->shown++].id, ra_note_points = 0;
+    for (u32 i = 0; i < eec.RaTitleCount; i++)
+        if (*(u32 *)(eec.RaTitles + i * EEC_RA_TITLE) == ra_note_id)
+            ra_note_points = eec.RaTitles[i * EEC_RA_TITLE + EEC_RA_TITLE - 1];
+    return 1;
+}
+
+void RA_IopReset(void) // the modules' buffers die with the IOP: no DMA to them until the new modules say where
+{
+    if (eec.RaMbox != NULL)
+        *(volatile u32 *)UNCACHED_SEG(eec.RaMbox) = 0;
+    if (eec.RaSave != NULL)
+        ra_save_iop_reset(SAVE);
+}
+
 int RA_OnVblank(void) // interrupt context: no waiting
 {
     u32 now = ticks(), frame_ticks = now - last_ticks, iop;
     last_ticks = now;
+    if (rac_note()) // route C: its unlocks one by one, each once the notice before it has closed
+        return 1;
     if (eec.RaMbox == NULL || ++frames <= RA_START_DELAY)
         return 0;
     volatile u32 *mb = (volatile u32 *)UNCACHED_SEG(eec.RaMbox);
@@ -45,7 +70,7 @@ int RA_OnVblank(void) // interrupt context: no waiting
     }
     // the last copy still runs, or the game's own SIF1 chain does (scene loads): skip, never wait. Joining the
     // game's chain from this handler froze Tekken 5 at scene loads (2026-11-07)
-    if ((dma_id != 0 && isceSifDmaStat(dma_id) >= 0) || (*(volatile u32 *)0x1000C400 & 0x100)) { // D6_CHCR.STR (SIF1; 0x1000C000 is SIF0, always running)
+    if ((dma_id != 0 && isceSifDmaStat(dma_id) >= 0) || SIF1_BUSY) {
         skip++;
         return 0;
     }
@@ -112,7 +137,7 @@ static u32 rac_n, rac_sum, rac_max, rac_ids[8], rac_at[8], rac_unlocks; // print
 
 static int rac_in_ram(u32 addr, u32 bytes) // outside the game's RAM it reads 0, never touched: a TLB miss here, in
 {                                          // the VBLANK handler, takes the game down
-    return addr >= RA_RAM_LOW && addr + bytes <= RA_RAM_HIGH;
+    return addr >= RA_RAM_LOW && addr <= RA_RAM_HIGH - bytes; // a computed address may be 0xffffffff
 }
 
 static void rac_wb(u32 a, u32 z) // the line(s) of z bytes at a: hit write-back without invalidate
@@ -156,26 +181,34 @@ static u32 rac_peek(u32 addr, u32 bytes) // aligned: one load; else byte by byte
 
 void RAC_OnVblank(void) // interrupt context
 {
-    u32 ids[4];
     int n;
-    if (eec.RacBlob == NULL || ++rac_frames <= RA_START_DELAY)
+    if (eec.RacBlob == NULL)
+        return;
+    struct ra_save *s = SAVE;
+    ra_save_tick(s, ticks());
+    if (++rac_frames <= RA_START_DELAY)
         return;
 #ifdef NULD_TEST
     u32 t0 = ticks(), dt;
 #endif
     rac_writeback((const rac_hdr *)eec.RacBlob);
-    n = rac_frame((const rac_hdr *)eec.RacBlob, eec.RacState, rac_peek, ids, 4);
+    n = rac_frame((const rac_hdr *)eec.RacBlob, eec.RacState, rac_peek, s->ids, RA_PENDING_MAX);
 #ifdef NULD_TEST
     dt = ticks() - t0;
     rac_sum += dt, rac_n++;
     if (dt > rac_max)
         rac_max = dt;
-    for (int i = 0; i < n && i < 4; i++, rac_unlocks++)
+    for (int i = 0; i < n && i < RA_PENDING_MAX; i++, rac_unlocks++)
         if (rac_unlocks < 8)
-            rac_ids[rac_unlocks] = ids[i], rac_at[rac_unlocks] = rac_frames;
-#else
-    (void)n;
+            rac_ids[rac_unlocks] = s->ids[i], rac_at[rac_unlocks] = rac_frames;
 #endif
+    for (int i = 0; i < n && i < RA_PENDING_MAX; i++)
+        ra_save_add(s, s->ids[i]);
+    if (!SIF1_BUSY && ra_save_due(s)) { // never into the game's chain, as the snapshot
+        SifDmaTransfer_t t = {eec.RaSave + __builtin_offsetof(struct ra_save, b), (void *)s->iop[0], sizeof(s->b), 0};
+        if (isceSifSetDma(&t, 1) == 0)
+            s->busy = 0; // not queued: again at the next VBLANK
+    }
 }
 
 #ifdef NULD_TEST
@@ -188,5 +221,7 @@ void RAC_Report(void) // a thread (the IGR's): the cost so far (COP0 Count runs 
            h->n_ach, h->n_cond, h->n_mem, rac_n, rac_sum / rac_n / 295, rac_max / 295, rac_unlocks);
     for (u32 i = 0; i < rac_unlocks && i < 8; i++)
         _print("NULD_TEST rac: unlocked %u at frame %u\n", rac_ids[i], rac_at[i]);
+    _print("NULD_TEST rasave: module %x, seq %u, ack %u (%u), %u of %u on the disk, %u s\n", SAVE->iop[0], SAVE->b.seq,
+           SAVE->ack[0], SAVE->ack[1], SAVE->saved, SAVE->b.p.count, SAVE->secs);
 }
 #endif
