@@ -65,6 +65,8 @@ int SuspendThread(int id);
 int ResumeThread(int id);
 int _iWakeupThread(int id);
 int iSuspendThread(int id);
+int ReferThreadStatus(int id, void *info); // info: 12 words, [1] the thread's function; > 0 if the thread exists
+int _iRotateThreadReadyQueue(int priority);
 int iChangeThreadPriority(int id, int priority);
 int _iDisableIntc(int cause);
 int _iDisableDmac(int channel);

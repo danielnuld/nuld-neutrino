@@ -104,11 +104,11 @@ static struct
 
 int padOpen_hooked = 0;
 static int IGR_Thread_ID = -1, IGR_Intc_ID = -1;
-// The thread's stack is ee_core's own main stack (linkfile stack84, 0x94000-0x95000): ee_core only runs on it before
-// the game starts and when the game LoadExecPS2s, which deletes this thread anyway. The 64 KB ee_core region needs
-// the room for the menu's saved pixels
+// Not ee_core's main stack (0x94000), as it was: the game's IOP resets run on that one (asm.S _SifSetDma), over this
+// thread's saved registers. The menu takes 2.3 KB (menu.c vram_write), and the kernel saves registers here too
 #define IGR_STACK_SIZE (4 * 1024)
-#define IGR_Stack ((u8 *)0x00094000)
+static u8 IGR_Stack[IGR_STACK_SIZE] __attribute__((aligned(16)));
+static volatile int vb_alive; // the VBLANK handler ran
 extern void *_gp;
 
 int IGR_Enabled(void) { return eec.IgrExitCombo || eec.IgrOffCombo || eec.IgrMenuCombo || eec.RaMbox || eec.RacBlob; } // RaMbox: phase 16b runs in this handler too
@@ -144,7 +144,7 @@ u16 IGR_Buttons(void)
 // ---- Pause for the in-game menu (phase 13): the game's threads stop and its interrupts are held, nothing is reset.
 // The SIF stays up (SBUS, DMA channels 5-7), so padman keeps filling the pad buffer the menu reads ----
 static volatile int menu_open; // 1 the menu, 2 an achievement notice
-static int box_want, box_wait; // phase 19: a menu (1) or notice (2) waiting for an idle GS, VBLANKs waited
+static int box_want, box_wait; // phase 19: a menu (1, at once) or a notice (2) waiting for an idle GS, VBLANKs waited
 static int menu_rearmed = 1;
 static u32 paused_threads[8], intc_mask, dmac_mask; // what the pause took away, to give it back
 static const u8 dmac_held[] = {0, 1, 2, 3, 4, 8, 9}; // not SIF 5-7
@@ -326,10 +326,73 @@ static void IGR_Thread(void *arg)
     Exit(0);
 }
 
+// NULD: a game whose libpad open no pattern knows (or loaded, unpacked after the IOP reset) gets no pad hook. Its pad
+// area is looked for in RAM instead, read only: 16 KB a VBLANK (256 uncached loads, ~0.1 ms; all the RAM in ~30 s),
+// until a whole pass after one is found. An area counts once its frame counter moved in 60 VBLANKs, and it becomes the
+// pad when one of our combos is pressed on it: so port 1's or 2's, whichever asks
+#define PAD_AREAS 4
+static struct { u32 b, frame; u8 age, stall; } area[PAD_AREAS];
+static u32 area_next, area_left; // the next address to look at (0: the pad was hooked, no search), bytes to go
+
+static int is_combo(u16 b) { return b && (b == eec.IgrMenuCombo || b == eec.IgrExitCombo || b == eec.IgrOffCombo); }
+
+static void pad_search(void) // VBLANK handler, kernel mode: kseg1, a game's TLB may lack the 0x20000000 mirror
+{
+    int i, slot = -1, found = 0;
+    for (i = 0; i < PAD_AREAS; i++) {
+        if (area[i].b == 0) {
+            slot = i;
+            continue;
+        }
+        const vu8 *b = (const vu8 *)(area[i].b | 0xa0000000);
+        u32 f = pad_area_frame(b);
+        if (f && f != area[i].frame) {
+            area[i].frame = f, area[i].stall = 0;
+            if (area[i].age < 60)
+                area[i].age++;
+        } else if (++area[i].stall > (area[i].age < 60 ? 8 : 200)) { // not a pad, closed or unplugged
+            if (pad.pad_buf == (u8 *)area[i].b)
+                pad.pad_buf = NULL;
+            area[i].b = 0;
+            continue;
+        }
+        if (area[i].age < 60)
+            continue;
+        found = 1;
+        b += *(const vu32 *)(b + 88) < *(const vu32 *)(b + 128 + 88) ? 128 : 0;
+        if (f && is_combo(~(b[2] | b[3] << 8) & 0xFFFF) && pad.pad_buf != (u8 *)area[i].b) {
+            pad.libpad = IGR_LIBPAD, pad.libversion = 0x0210;
+            pad.pos_buttons = 2, pad.pos_state = 112, pad.pos_frame = 88;
+            pad.pad_buf = (u8 *)area[i].b;
+        }
+    }
+    if (!found)
+        area_left = 0x01f00000;
+    if (slot < 0 || area_left == 0)
+        return;
+    for (i = 0; i < 256; i++, area_next += 64) {
+        if (area_next > 0x02000000 - 256)
+            area_next = 0x00100000;
+        const vu8 *b = (const vu8 *)(area_next | 0xa0000000);
+        if ((*(const vu32 *)(b + 112) & 0xffff) != 6 || !pad_area_frame(b))
+            continue;
+        int known = 0;
+        for (int j = 0; j < PAD_AREAS; j++)
+            known |= area[j].b == area_next;
+        if (!known) {
+            area[slot].b = area_next, area[slot].frame = 0, area[slot].age = area[slot].stall = 0;
+            area_next += 64;
+            break;
+        }
+    }
+    area_left -= 0x4000;
+}
+
 static int IGR_Intc_Handler(int cause)
 {
     static int fired;
     (void)cause;
+    vb_alive = 1;
     if (fired) { // the return is under way: running again would reset the DMAC under the thread's SIF transfers
         ExitHandler();
         return 0;
@@ -367,6 +430,8 @@ static int IGR_Intc_Handler(int cause)
 #endif
 
     ee_kmode_enter();
+    if (area_next)
+        pad_search();
     if ((*CDVD_R_NDIN & 0x20) && (*CDVD_R_POFF & 0x04)) { // power button: once = power off, twice = exit (OPL)
         power_button.press++;
         *CDVD_R_SDIN = 0x00;
@@ -379,11 +444,17 @@ static int IGR_Intc_Handler(int cause)
     if (pad.action == IGR_POWEROFF)
         power_off();
 
+    GSM_Rearm();
     if (pad.action == IGR_MENU) {
         pad.action = IGR_NONE;
-        if (!menu_open && !box_want)
-            box_want = 1, box_wait = 0;
+        if (!menu_open)
+            box_want = 1; // before a waiting notice
     }
+    // The menu pauses the game at once and then finds out how it can draw (menu.c); a notice only over an idle GS,
+    // else it waits, 10 s at most, with the achievements still running below
+    int box_go = box_want == 1 || (box_want == 2 && Box_Drawable());
+    if (box_want && !box_go && ++box_wait > 600)
+        box_want = 0;
 
     if (pad.action != IGR_NONE) {
         int i;
@@ -398,13 +469,14 @@ static int IGR_Intc_Handler(int cause)
                 iSuspendThread(i);
         iChangeThreadPriority(IGR_Thread_ID, 0);
         iWakeupThread(IGR_Thread_ID);
-    } else if (box_want) { // the menu or a notice, once the GS is idle (2 s at most: then anyway, as before)
-        if (Box_Drawable() || ++box_wait > 120) {
-            menu_open = box_want, box_want = 0;
+    } else if (box_go) {
+        if (iChangeThreadPriority(IGR_Thread_ID, 0) >= 0) { // else the thread died with a program the game replaced
+            menu_open = box_want;
             hold_interrupts(); // this handler's VBLANK too: the menu thread reads the pad itself
-            iChangeThreadPriority(IGR_Thread_ID, 0);
             iWakeupThread(IGR_Thread_ID);
+            _iRotateThreadReadyQueue(0); // a game that runs at priority 0 too would keep the CPU
         }
+        box_want = 0;
     } else if ((RAC_OnVblank(), RA_OnVblank()) && !menu_open) // phase 16b: achievements telemetry, one snapshot a frame
         box_want = 2, box_wait = 0;         // phase 19: an unlock to show
     ExitHandler();
@@ -414,6 +486,7 @@ static int IGR_Intc_Handler(int cause)
 static void Set_libpad_Params(void *addr)
 {
     DI();
+    area_next = 0;
     pad.pad_buf = addr;
     if (pad.libpad == IGR_LIBPAD) {
         if (pad.libversion >= 0x0160)
@@ -425,6 +498,12 @@ static void Set_libpad_Params(void *addr)
     EI();
 }
 
+static int thread_alive(void) // a game of several ELFs (LoadExecPS2, ExecPS2) loses our thread at each
+{
+    u32 info[12] = {0};
+    return IGR_Thread_ID >= 0 && ReferThreadStatus(IGR_Thread_ID, info) > 0 && info[1] == (u32)IGR_Thread;
+}
+
 static void Install_IGR(void)
 {
     ee_thread_t t = {0}; // attr and option too: CreateThread reads the whole struct
@@ -433,7 +512,8 @@ static void Install_IGR(void)
     pad.vb_count = 0;
     pad.action = IGR_NONE;
     pad.prev_frame = 0;
-    if (IGR_Thread_ID < 0) {
+    if (!thread_alive()) {
+        menu_open = box_want = 0;
         t.gp_reg = &_gp;
         t.func = IGR_Thread;
         t.stack = (void *)IGR_Stack;
@@ -441,11 +521,31 @@ static void Install_IGR(void)
         t.initial_priority = 127;
         IGR_Thread_ID = CreateThread(&t);
         StartThread(IGR_Thread_ID, NULL);
+        if (IGR_Intc_ID >= 0) { // the thread was lost: does the handler still run? 50 ms are 2 VBLANKs
+            u32 t0, t1;
+            vb_alive = 0;
+            EnableIntc(INTC_VBLANK_E);
+            asm volatile("mfc0 %0, $9" : "=r"(t0));
+            do
+                asm volatile("mfc0 %0, $9" : "=r"(t1));
+            while (!vb_alive && t1 - t0 < 50 * 294912);
+            if (!vb_alive)
+                IGR_Intc_ID = -1;
+        }
     }
     if (IGR_Intc_ID < 0) {
         IGR_Intc_ID = AddIntcHandler(INTC_VBLANK_E, IGR_Intc_Handler, 0);
         EnableIntc(INTC_VBLANK_E);
     }
+}
+
+// iopmgr.c, after an IOP reset by a game without a pad hook: the thread and the handler, looking for its pad area
+void IGR_Search(void)
+{
+    if (pad.pad_buf != NULL && thread_alive()) // the pad was hooked, and may come back in the same place
+        return;
+    Install_IGR();
+    area_next = 0x00100000;
 }
 
 static int Hook_scePadPortOpen(int port, int slot, void *addr)
