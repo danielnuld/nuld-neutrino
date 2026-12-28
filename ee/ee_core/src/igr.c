@@ -405,7 +405,8 @@ static int IGR_Intc_Handler(int cause)
         if (pad_stable(b)) {
             // the frame counter moving means the buffer is alive; if it stops, ask for the hook again
             if (pad.vb_count++ >= 10) {
-                padOpen_hooked = frame != pad.prev_frame;
+                if (!area_next) // a pad found by pad_search is no hook: the next IOP reset must look for libpad again
+                    padOpen_hooked = frame != pad.prev_frame;
                 pad.prev_frame = frame;
                 pad.vb_count = 0;
             }
