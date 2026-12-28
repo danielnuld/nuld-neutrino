@@ -7,8 +7,12 @@ unpacks them and starts the program (ps2-packer's job, at its address).
 The stub (stub.c, start.S, stub.ld) runs at 0x1d00000; the payload follows it:
 magic, destination, size, entry, the LZMA properties, the stream. The gaps
 between segments become zeros; .bss is the program's (crt0) to clear.
+
+After the segment, not loaded: the options of the program's usage text, as plain
+text. A launcher looks for them in the file to know what this build can do.
 """
 import lzma
+import re
 import struct
 import sys
 
@@ -81,5 +85,6 @@ ehdr = struct.pack('<4sBBBB8sHHIIIIIHHHHHH', b'\x7fELF', 1, 1, 1, 0, bytes(8), 2
 phdr = struct.pack('<8I', 1, 128, STUB_ADDR, STUB_ADDR, len(segment), len(segment), 7, 128)
 out = ehdr + phdr
 out += bytes(128 - len(out)) + segment
+out += b'\n' + b'\n'.join(sorted(re.findall(rb'\0  (-[a-z0-9]+\S*)', image))) + b'\n'
 open(out_path, 'wb').write(out)
 print(f'{out_path}: {len(image)} -> {len(out)} bytes')
