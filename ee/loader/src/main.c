@@ -1317,8 +1317,7 @@ int main(int argc, char *argv[])
     //
     irxtab_t *irxtable = (irxtab_t *)sys.eecore.ModStorageStart;
     strncpy(sys.eecore.GameID, sGameID, 12);
-    sys.eecore.CheatList     = NULL;
-    sys.eecore.ModStorageEnd = irxptr_end;
+    sys.eecore.CheatList = NULL;
 
     // Append cheat data after IRX table and point CheatList to it
     if (sys.cheats != NULL && sys.cheats_count > 0) {
@@ -1334,6 +1333,10 @@ int main(int argc, char *argv[])
         irxptr_end = ra_place(ra_path, irxtable, irxptr_end);
     if (rac_path != NULL) // NULD route C prototype
         irxptr_end = rac_place(irxtable, irxptr_end);
+    // Where the kernel's memory clear starts at each LoadExecPS2. Whole quadwords: its sq drops the low address bits
+    // and would zero the end of the last block. ee_core looks for this same value to undo the patch (kernel_unpatch)
+    irxptr_end = (uint8_t *)(((uint32_t)irxptr_end + 15) & ~15);
+    sys.eecore.ModStorageEnd = irxptr_end;
     sys.eecore.IgrLang = igr_lang; // ORBIT phase 18 (the menu's save buffer stays in ee_core: #12)
 
     // Add simple checksum over the module data
