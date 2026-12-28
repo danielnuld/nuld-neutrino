@@ -19,7 +19,6 @@
 #define NOP          0x00000000                              // No Operation (MIPS instruction)
 
 #define _TO_KSEG0(x) ((void *)(((u32)(x) & 0x0fffffff) | 0x80000000))
-#define _TO_KSEG1(x) ((void *)(((u32)(x) & 0x0fffffff) | 0xA0000000))
 
 
 // Registers from interrupted program
@@ -313,7 +312,7 @@ void el2_c_handler(ee_registers_t *regs)
 
     u32 rt   = (code[bd] >> 16) & 31;
     u32 addr = ((u32)GPR(regs, (code[bd] >> 21) & 31) + (s16)code[bd]) & 0x1fffffff & (a.size == 16 ? ~15 : ~0);
-    vu64 *reg = _TO_KSEG1(addr & ~7);
+    vu64 *reg = (void *)gsm_kseg1(addr & ~7);
 
     if (!a.store) {
         u64 v = *reg;
@@ -398,11 +397,11 @@ void el2_c_handler(ee_registers_t *regs)
         } else if (a.size >= 8) // as the game wrote it, in its own width
             *reg = val;
         else if (a.size == 4)
-            *(vu32 *)_TO_KSEG1(addr) = val;
+            *(vu32 *)(void *)gsm_kseg1(addr) = val;
         else if (a.size == 2)
-            *(vu16 *)_TO_KSEG1(addr) = val;
+            *(vu16 *)(void *)gsm_kseg1(addr) = val;
         else
-            *(vu8 *)_TO_KSEG1(addr) = val;
+            *(vu8 *)(void *)gsm_kseg1(addr) = val;
     }
 
     // Make sure data is written to RAM
@@ -569,6 +568,8 @@ void GSM_Rearm(void)
     if (state.lost)
         state.lost = 0, gsm_arm(&state);
 }
+
+int GSM_Captures(void) { return (state.last_dispfb1 | state.last_dispfb2) != 0; } // NULD: a shown frame was seen
 
 // ORBIT: the game's latest writes (0 = not seen yet): DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2, BGCOLOR
 void GSM_GetDisplay(u64 out[7])

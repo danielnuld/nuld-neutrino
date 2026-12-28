@@ -31,6 +31,7 @@
 #include "padpatterns.h"
 
 void DisableGSM(void); // gsm_api.c
+int GSM_Captures(void);
 void Remove_Kernel_Hooks(void); // iopmgr.c
 extern unsigned char resetspu_irx[]; // resetspu/, built by tools/build_neutrino.sh
 extern unsigned int size_resetspu_irx;
@@ -482,7 +483,8 @@ static int IGR_Intc_Handler(int cause)
             _iRotateThreadReadyQueue(0); // a game that runs at priority 0 too would keep the CPU
         }
         box_want = 0;
-    } else if (!menu_open && RA_OnVblank(box_want)) // phase 16b: achievements telemetry, one snapshot a frame
+    } else if (!menu_open && RA_OnVblank(box_want || !GSM_Captures())) // phase 16b: telemetry, one snapshot a frame.
+        // NULD: no notice where the shown frame is not known: it paused the game to draw nothing
         box_want = 2, box_wait = 0;         // phase 19: an unlock to show
     ExitHandler();
     return 0;

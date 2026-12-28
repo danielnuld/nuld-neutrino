@@ -31,6 +31,10 @@ static inline int gsm_access(u32 instr, gsm_access_t *a)
     return 1;
 }
 
+// The uncached address of a register. All 29 bits: without bit 28 a GS register (0x12000000) is no register at all, and
+// the game's writes were lost: no video signal
+static inline u32 gsm_kseg1(u32 addr) { return (addr & 0x1fffffff) | 0xa0000000; }
+
 static inline u64 gsm_mask(u32 size) { return size >= 8 ? ~0ull : (1ull << size * 8) - 1; }
 
 // The 64-bit register at addr & ~7 after a store of val. A GS register is 64 bits every 16 bytes: of a sq only the low

@@ -74,6 +74,7 @@ static void accesses(void)
     assert(gsm_merge(v, 0x11223344, 0x70, 4) == 0x8182838411223344ull); // sw of DISPFB1's low half, then the high one
     assert(gsm_merge(v, 0xffffffff11223344ull, 0x74, 4) == 0x1122334485868788ull);
     assert(gsm_merge(v, 0x1ff, 0x71, 1) == 0x818283848586ff88ull && gsm_merge(v, 5, 0x70, 16) == 5);
+    assert(gsm_kseg1(0x12000080) == 0xb2000080); // DISPLAY1, uncached: without bit 28 it is not a GS register
 }
 
 static void beam(int show)
