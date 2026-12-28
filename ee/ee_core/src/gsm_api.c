@@ -269,7 +269,9 @@ static inline void gsm_arm(struct gsm_state *pstate)
 {
     // For FIELD flipping we need to also set a breakpoint for reading (NULD: not in capture-only mode)
     u32 dre = pstate->GsmCompMode != EECORE_GSM_COMP_NONE && pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE ? EE_BPC_DRE : 0;
-    _ee_enable_bpc(dre | EE_BPC_DWE | EE_BPC_DUE | EE_BPC_DKE);
+    // NULD: with UNHOOK SetGsCrt is not hooked, so the BIOS's own writes must not trap: the game's (user mode) only
+    u32 dke = pstate->flags & EECORE_FLAG_UNHOOK ? 0 : EE_BPC_DKE;
+    _ee_enable_bpc(dre | EE_BPC_DWE | EE_BPC_DUE | dke);
 }
 
 /*
@@ -510,9 +512,14 @@ void EnableGSM(void)
     pstate->GsmCompMode  = eec.GsmCompMode;
     pstate->flags        = eec.flags;
 
-    // Hook SetGsCrt
-    pstate->org_SetGsCrt = GetSyscallHandler(__NR_SetGsCrt);
-    SetSyscall(__NR_SetGsCrt, (void *)(((u32)(hook_SetGsCrt) & ~0xE0000000) | 0x80000000));
+    if (pstate->flags & EECORE_FLAG_UNHOOK) { // NULD: capture only, whatever -gsm says
+        pstate->GsmVideoMode = EECORE_GSM_VMODE_NONE;
+        pstate->GsmCompMode  = EECORE_GSM_COMP_NONE;
+        pstate->last_smode2  = 3; // the BIOS's value is not seen: interlaced FRAME, the smallest buffer (menu.c)
+    } else { // Hook SetGsCrt
+        pstate->org_SetGsCrt = GetSyscallHandler(__NR_SetGsCrt);
+        SetSyscall(__NR_SetGsCrt, (void *)(((u32)(hook_SetGsCrt) & ~0xE0000000) | 0x80000000));
+    }
 
     // Make sure no exceptions are generated
     _ee_disable_bpc();
@@ -535,7 +542,7 @@ void EnableGSM(void)
     //   0x1fffff5f = mask
     //   0x1fffef5f = mask + CSR
     _ee_mtdab(0x12000000);
-    if (eec.GsmCompMode != EECORE_GSM_COMP_NONE) {
+    if (pstate->GsmCompMode != EECORE_GSM_COMP_NONE) {
         // For FIELD flipping we need to also set a breakpoint for CSR register
         _ee_mtdabm(0x1fffef0f); // ORBIT: was 0x1fffef5f
     } else {
