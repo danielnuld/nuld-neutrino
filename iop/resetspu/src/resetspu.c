@@ -81,16 +81,33 @@ static void spuReset(void)
     *SD_S_NON_LO(1) = 0;
 }
 
+// NULD: the pending interrupt ends here, and intrman disables its line (0)
+static int spu_intr(void *arg)
+{
+    (void)arg;
+    return 0;
+}
+
 int _start(int argc, char **argv)
 {
+    static const int irq[] = {IOP_IRQ_DMA_SPU, IOP_IRQ_DMA_SPU2, IOP_IRQ_SPU};
+    int i, old;
+
     spuReset();
 
     /* Let the SPU2 assert any interrupt that it needed to assert here.
       Otherwise, the IOP may crash when OSDSYS loads CLEARSPU, as its interrupt handler jumps to a NULL pointer.
       For reasons, this doesn't seem to work when interrupts are enabled before the SPU reset. */
-    EnableIntr(IOP_IRQ_DMA_SPU);
-    EnableIntr(IOP_IRQ_DMA_SPU2);
-    EnableIntr(IOP_IRQ_SPU);
+    // NULD: with a handler of ours: the IOP was just rebooted, so these had none, and this module leaves the memory
+    for (i = 0; i < 3; i++) {
+        RegisterIntrHandler(irq[i], 1, spu_intr, NULL);
+        EnableIntr(irq[i]);
+    }
+    nopdelay();
+    for (i = 0; i < 3; i++) {
+        DisableIntr(irq[i], &old);
+        ReleaseIntrHandler(irq[i]);
+    }
 
     return MODULE_NO_RESIDENT_END;
 }
