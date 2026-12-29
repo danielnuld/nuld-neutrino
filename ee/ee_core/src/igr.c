@@ -506,7 +506,8 @@ static void Set_libpad_Params(void *addr)
 static int thread_alive(void) // a game of several ELFs (LoadExecPS2, ExecPS2) loses our thread at each
 {
     u32 info[12] = {0};
-    return IGR_Thread_ID >= 0 && ReferThreadStatus(IGR_Thread_ID, info) > 0 && info[1] == (u32)IGR_Thread;
+    // by its $gp: info[1] is where the thread stopped, not its entry, so every pad open started one more on this stack
+    return IGR_Thread_ID >= 0 && ReferThreadStatus(IGR_Thread_ID, info) > 0 && info[4] == (u32)&_gp;
 }
 
 static void Install_IGR(void)
