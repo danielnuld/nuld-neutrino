@@ -374,10 +374,31 @@ static int intrh_cdrom(void *common)
 }
 
 //-------------------------------------------------------------------------
+// SYSMEM keeps its list of blocks in tables of 31, and takes a new 256-byte one from the first gap that fits, whenever
+// the list grows. While a game has a big temporary buffer that is the space above it, for good: the freed buffer is then
+// cut off from the rest. Tekken 5 with an emulated memory card had 314 + 303 KB free for the 448 KB of its movie's
+// sound, did not check, and the sound went over the system from address 0 on. Our modules move the point where the list
+// grows, so leave gaps for the next tables down here: in this module, as the list already grows during the reboot,
+// while the modules are loaded and the image they come from fills the space below
+#define TABLE_GAPS 4
+static void leave_table_gaps(void)
+{
+    void *p[TABLE_GAPS * 2];
+    int i;
+
+    for (i = 0; i < TABLE_GAPS * 2; i++)
+        p[i] = AllocSysMemory(ALLOC_FIRST, 256, NULL);
+    for (i = 0; i < TABLE_GAPS * 2; i += 2) // the odd ones stay, to keep the gaps apart
+        if (p[i] != NULL)
+            FreeSysMemory(p[i]);
+}
+
 int _start(int argc, char **argv)
 {
     iop_sema_t smp;
     iop_event_t event;
+
+    leave_table_gaps();
 
     // Register exports
     RegisterLibraryEntries(&_exp_cdvdman);
