@@ -273,8 +273,8 @@ static inline void gsm_arm(struct gsm_state *pstate)
 {
     // For FIELD flipping we need to also set a breakpoint for reading (NULD: not in capture-only mode)
     u32 dre = pstate->GsmCompMode != EECORE_GSM_COMP_NONE && pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE ? EE_BPC_DRE : 0;
-    // NULD: with UNHOOK SetGsCrt is not hooked, so the BIOS's own writes must not trap: the game's (user mode) only
-    u32 dke = pstate->flags & EECORE_FLAG_UNHOOK ? 0 : EE_BPC_DKE;
+    // NULD: capture only: SetGsCrt is not hooked, so the BIOS's own writes must not trap: the game's (user mode) only
+    u32 dke = pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE ? 0 : EE_BPC_DKE;
     _ee_enable_bpc(dre | EE_BPC_DWE | EE_BPC_DUE | dke);
 }
 
@@ -443,17 +443,6 @@ static void hook_SetGsCrt(short int interlace, short int mode, short int ffmd)
     // Set GSM state (default game state)
     pstate->gsm = pstate->game;
 
-    // NULD: capture only: every mode reaches the BIOS as it came in, also the ones GSM does not handle (an in-game
-    // 480p switch), with the breakpoints off: trapped, the BIOS's writes lost the picture (launcher issue 87)
-    if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) {
-        _ee_disable_bpc();
-        pstate->org_SetGsCrt(interlace, mode, ffmd);
-        pstate->last_smode2 = GS_SET_SMODE2(interlace, ffmd, 0); // what the BIOS just wrote
-        if (!pstate->off)
-            gsm_arm(pstate);
-        return;
-    }
-
     // Only NTSC(2) and PAL(3) modes are supported
     if ((pstate->game.mode != 2) && (pstate->game.mode != 3))
         return;
@@ -519,7 +508,7 @@ void EnableGSM(void)
     pstate->GsmCompMode  = eec.GsmCompMode;
     pstate->flags        = eec.flags;
 
-    if (pstate->flags & EECORE_FLAG_UNHOOK) { // NULD: capture only, whatever -gsm says
+    if (pstate->flags & EECORE_FLAG_UNHOOK || pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) { // NULD: capture only
         pstate->GsmVideoMode = EECORE_GSM_VMODE_NONE;
         pstate->GsmCompMode  = EECORE_GSM_COMP_NONE;
         pstate->last_smode2  = 3; // the BIOS's value is not seen: interlaced FRAME, the smallest buffer (menu.c)
@@ -555,8 +544,7 @@ void EnableGSM(void)
     } else {
         _ee_mtdabm(0x1fffff0f); // ORBIT: was 0x1fffff5f
     }
-    if (pstate->GsmVideoMode == EECORE_GSM_VMODE_NONE) // NULD: capture from the start, not from the first SetGsCrt
-        gsm_arm(pstate);
+    pstate->off = 1; // NULD: capture only: nothing traps until GSM_Capture or GSM_Restart. (The first SetGsCrt arms GSM)
 }
 
 void DisableGSM(void)
@@ -570,8 +558,8 @@ void DisableGSM(void)
         SetSyscall(__NR_SetGsCrt, pstate->org_SetGsCrt);
 }
 
-// NULD: igr.c, every VBLANK. Capture only: the breakpoints are on from the boot to the first VBLANK here, then only
-// while a box waits (want): with them on all the time Tekken 5's intro froze on the console
+// NULD: igr.c, every VBLANK. Capture only: the breakpoints are on only while a box waits (want), and nothing is written
+// to the debug registers otherwise
 void GSM_Capture(int want)
 {
     if (state.GsmVideoMode != EECORE_GSM_VMODE_NONE || !eec.IgrMenuCombo) // no menu: no handler installed either
@@ -579,7 +567,8 @@ void GSM_Capture(int want)
     if (!want && state.wait && !(state.fresh && state.last_pmode))
         state.wait--, want = 1;
     if (!want) {
-        _ee_disable_bpc();
+        if (!state.off)
+            _ee_disable_bpc();
         state.off = 1, state.wait = 0;
     } else if (state.off || state.lost) {
         if (state.off)
@@ -601,8 +590,6 @@ void GSM_Restart(void)
 
 // the shown frame is known as of now. A game that writes DISPFB once, at its start, gets the beam menu
 int GSM_Fresh(void) { return state.fresh || state.GsmVideoMode != EECORE_GSM_VMODE_NONE; }
-
-int GSM_Captures(void) { return (state.last_dispfb1 | state.last_dispfb2) != 0; } // NULD: a shown frame was seen
 
 // ORBIT: the game's latest writes (0 = not seen yet): DISPFB1, DISPFB2, PMODE, DISPLAY1, DISPLAY2, SMODE2, BGCOLOR
 void GSM_GetDisplay(u64 out[7])

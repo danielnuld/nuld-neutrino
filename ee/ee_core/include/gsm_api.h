@@ -6,7 +6,6 @@ void EnableGSM(void);
 void GSM_Capture(int want);
 void GSM_Restart(void);
 int GSM_Fresh(void);
-int GSM_Captures(void);
 
 
 #endif
