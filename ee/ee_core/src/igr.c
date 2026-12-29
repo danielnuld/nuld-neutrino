@@ -31,7 +31,6 @@
 #include "padpatterns.h"
 
 void DisableGSM(void); // gsm_api.c
-int GSM_Captures(void);
 void Remove_Kernel_Hooks(void); // iopmgr.c
 extern unsigned char resetspu_irx[]; // resetspu/, built by tools/build_neutrino.sh
 extern unsigned int size_resetspu_irx;
@@ -446,16 +445,16 @@ static int IGR_Intc_Handler(int cause)
     if (pad.action == IGR_POWEROFF)
         power_off();
 
-    GSM_Rearm();
     if (pad.action == IGR_MENU) {
         pad.action = IGR_NONE;
         if (!menu_open && box_want != 1)
             box_want = 1, box_wait = 0; // before a waiting notice
     }
+    GSM_Capture(box_want);
     // A box goes over an idle GS, once the unlocks so far are on the disk (1 s at most: the console may be turned off
     // with it open). The menu waits half a second for that, then pauses the game anyway and finds out how it can draw
     // (menu.c); a notice waits 10 s at most, with the achievements still running below
-    int box_go = box_want && (box_wait >= 60 || !RA_Saving()) && (Box_Drawable() || (box_want == 1 && box_wait >= 30));
+    int box_go = box_want && (box_wait >= 60 || !RA_Saving()) && ((GSM_Fresh() && Box_Drawable()) || (box_want == 1 && box_wait >= 30));
     if (box_want && !box_go && ++box_wait > 600)
         box_want = 0;
 

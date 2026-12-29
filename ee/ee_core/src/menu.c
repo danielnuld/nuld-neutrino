@@ -16,6 +16,7 @@
 #include "eecore_config.h"
 #include "ee_asm.h"
 #include "igr.h"
+#include "gsm_api.h"
 #include "menu_font.h"
 #include <gs_privileged.h>
 
@@ -232,6 +233,8 @@ static int box_open(int top)
     for (u32 t0 = ticks(); !Box_Drawable();)
         if (ticks() - t0 > WAIT_TICKS)
             return 0;
+    if (!GSM_Fresh())
+        return 0;
     GSM_GetDisplay(gs);
     if (gs[2] && !(gs[2] & 3)) // both circuits off: the frame is not on screen
         return 0;

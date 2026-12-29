@@ -72,7 +72,9 @@ struct gsm_state {
     u64 last_pmode;
     u64 last_smode2;
     u64 last_bgcolor; // NULD: the beam menu paints with it
-    u32 lost; // NULD: an access the handler does not emulate disarmed the breakpoints (GSM_Rearm)
+    u32 lost; // NULD: an access the handler does not emulate disarmed the breakpoints (GSM_Capture)
+    u32 fresh; // NULD: a DISPFB was written since the capture began
+    u32 off; // NULD: capture only, and no box wants it: the breakpoints are off (GSM_Capture)
 };
 // In cache lines of its own: el2_regs, before it, is written uncached, and a dirty line of ours written back in between
 // would put old values over the game's saved HI and LO
@@ -305,7 +307,7 @@ void el2_c_handler(ee_registers_t *regs)
         (bd && !gsm_branch(epc, code[0], regs, code[0] >> 26 == 0x11 ? _ee_cfc1_r31() : 0, &new_pc, &link))) {
         if (pstate->GsmVideoMode != EECORE_GSM_VMODE_NONE)
             BGERROR(COLOR_FUNC_GSM, 2);
-        // NULD: capture only: nothing changed yet, so the CPU runs it again, with the breakpoints off until GSM_Rearm
+        // NULD: capture only: nothing changed yet, so the CPU runs it again, with the breakpoints off until GSM_Capture
         pstate->lost = 1;
         return;
     }
@@ -378,6 +380,8 @@ void el2_c_handler(ee_registers_t *regs)
         }
         if (last)
             *last = gsm_merge(*last, val, addr, a.size);
+        if (last == &pstate->last_dispfb1 || last == &pstate->last_dispfb2)
+            pstate->fresh = 1;
 
         if (gsm && shown) {
             *reg = mod_DISPLAY(pstate, *shown);
@@ -444,7 +448,8 @@ static void hook_SetGsCrt(short int interlace, short int mode, short int ffmd)
         _ee_disable_bpc();
         pstate->org_SetGsCrt(interlace, mode, ffmd);
         pstate->last_smode2 = GS_SET_SMODE2(interlace, ffmd, 0); // what the BIOS just wrote
-        gsm_arm(pstate);
+        if (!pstate->off)
+            gsm_arm(pstate);
         return;
     }
 
@@ -564,12 +569,25 @@ void DisableGSM(void)
         SetSyscall(__NR_SetGsCrt, pstate->org_SetGsCrt);
 }
 
-// NULD: igr.c, every VBLANK: capture again after an access that el2_c_handler left to the CPU
-void GSM_Rearm(void)
+// NULD: igr.c, every VBLANK. Capture only: the breakpoints are on from the boot to the first VBLANK here, then only
+// while a box waits (want): with them on all the time Tekken 5's intro froze on the console
+void GSM_Capture(int want)
 {
-    if (state.lost)
-        state.lost = 0, gsm_arm(&state);
+    if (state.GsmVideoMode != EECORE_GSM_VMODE_NONE || !eec.IgrMenuCombo) // no menu: no handler installed either
+        return;
+    if (!want) {
+        _ee_disable_bpc();
+        state.off = 1;
+    } else if (state.off || state.lost) {
+        if (state.off)
+            state.fresh = 0;
+        state.off = state.lost = 0;
+        gsm_arm(&state);
+    }
 }
+
+// the shown frame is known as of now. A game that writes DISPFB once, at its start, gets the beam menu
+int GSM_Fresh(void) { return state.fresh || state.GsmVideoMode != EECORE_GSM_VMODE_NONE; }
 
 int GSM_Captures(void) { return (state.last_dispfb1 | state.last_dispfb2) != 0; } // NULD: a shown frame was seen
 
