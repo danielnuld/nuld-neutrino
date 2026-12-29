@@ -75,6 +75,7 @@ struct gsm_state {
     u32 lost; // NULD: an access the handler does not emulate disarmed the breakpoints (GSM_Capture)
     u32 fresh; // NULD: a DISPFB was written since the capture began
     u32 off; // NULD: capture only, and no box wants it: the breakpoints are off (GSM_Capture)
+    u32 wait; // NULD: VBLANKs left for a new game to show its first frame (GSM_Restart)
 };
 // In cache lines of its own: el2_regs, before it, is written uncached, and a dirty line of ours written back in between
 // would put old values over the game's saved HI and LO
@@ -575,15 +576,27 @@ void GSM_Capture(int want)
 {
     if (state.GsmVideoMode != EECORE_GSM_VMODE_NONE || !eec.IgrMenuCombo) // no menu: no handler installed either
         return;
+    if (!want && state.wait && !(state.fresh && state.last_pmode))
+        state.wait--, want = 1;
     if (!want) {
         _ee_disable_bpc();
-        state.off = 1;
+        state.off = 1, state.wait = 0;
     } else if (state.off || state.lost) {
         if (state.off)
             state.fresh = 0;
         state.off = state.lost = 0;
         gsm_arm(&state);
     }
+}
+
+// The VBLANK handler runs before the game does (IGR_Boot): capture until it set its display up, 10 s at most
+void GSM_Restart(void)
+{
+    if (state.GsmVideoMode != EECORE_GSM_VMODE_NONE || !eec.IgrMenuCombo)
+        return;
+    state.last_dispfb1 = state.last_dispfb2 = state.last_pmode = state.last_display1 = state.last_display2 = 0;
+    state.fresh = state.off = state.lost = 0, state.wait = 600;
+    gsm_arm(&state);
 }
 
 // the shown frame is known as of now. A game that writes DISPFB once, at its start, gets the beam menu

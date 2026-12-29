@@ -20,6 +20,8 @@ extern int padOpen_hooked;
 int Install_PadOpen_Hook(u32 mem_start, u32 mem_end, int mode);
 int IGR_Enabled(void);
 void IGR_Search(void); // no pad hook: look for the pad area in RAM from the VBLANK handler
+void IGR_Start(void); // asm.S: the same, from before the game's first instruction
+extern void *igr_entry;
 u16 IGR_Buttons(void); // buttons held now (PAD_* bits), 0 while the pad is not stable
 enum { MENU_CANCEL, MENU_REBOOT, MENU_OFF };
 int Menu_Run(void);    // menu.c: runs over the paused game, returns the item chosen

@@ -35,6 +35,7 @@
 
 .globl  Hook_SifSetDma
 .globl  CleanExecPS2
+.globl  IGR_Start
 
 /*
  * _SifSetDma: function designed to use our own stack during IOP reboot trap
@@ -106,6 +107,33 @@ Hook_SifSetDma:
     nop
 
 .end    Hook_SifSetDma
+
+/*
+ * IGR_Start: ExecPS2's entry point in place of the game's (main.c), for IGR_Boot to run as the game's first thread.
+ * The kernel's arguments and stack pass through; ee_core's own stack is free here
+ */
+.ent IGR_Start
+IGR_Start:
+    daddu   $t0, $sp, $zero
+    la      $sp, _stack_end - 0x40
+    sd      $a0, 0x00($sp)
+    sd      $a1, 0x08($sp)
+    sd      $a2, 0x10($sp)
+    sd      $a3, 0x18($sp)
+    sd      $gp, 0x20($sp)
+    sd      $ra, 0x28($sp)
+    jal     IGR_Boot
+    sd      $t0, 0x30($sp)
+    ld      $a0, 0x00($sp)
+    ld      $a1, 0x08($sp)
+    ld      $a2, 0x10($sp)
+    ld      $a3, 0x18($sp)
+    ld      $gp, 0x20($sp)
+    ld      $ra, 0x28($sp)
+    lw      $v0, igr_entry
+    jr      $v0
+    ld      $sp, 0x30($sp)
+.end IGR_Start
 
 .ent CleanExecPS2
 CleanExecPS2:

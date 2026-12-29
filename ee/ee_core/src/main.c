@@ -122,6 +122,11 @@ int main(int argc, char **argv)
             FlushCache(INVALIDATE_ICACHE);
 
             services_exit();
+            if (IGR_Enabled() && !padOpen_hooked && _strcmp(argv[0], "rom0:PS2LOGO")) { // NULD: look for the pad
+                igr_entry = (void *)elf.epc;
+                elf.epc = (u32)IGR_Start;
+                FlushCache(WRITEBACK_DCACHE);
+            }
             CleanExecPS2((void *)elf.epc, (void *)elf.gp, argc, argv);
         }
 

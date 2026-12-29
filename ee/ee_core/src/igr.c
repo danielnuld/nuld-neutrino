@@ -554,6 +554,14 @@ void IGR_Search(void)
     area_next = 0x00100000;
 }
 
+// main.c, asm.S: a game whose libpad is not known as it loads. It may never reset the IOP (as homebrew started from a disc), so the search starts before its first instruction. After a reset or a hook it goes on as before
+void *igr_entry; // the game's own entry point
+void IGR_Boot(void)
+{
+    GSM_Restart();
+    IGR_Search();
+}
+
 static int Hook_scePadPortOpen(int port, int slot, void *addr)
 {
     int ret;
