@@ -26,6 +26,7 @@ releases/
 !.github
 
 CLAUDE.md
+lab/ioprp
 
 # NULD: local build output (docker build script)
 out/

@@ -311,6 +311,7 @@ int load_config_cdvdman(toml_datum_t t)
             if (v.type == TOML_STRING) {
                 if (!strcmp(v.u.s, "FAST_READ")) sys.cdvdman.flags |= CDVDMAN_COMPAT_FAST_READ;
                 if (!strcmp(v.u.s, "ALARM_CB"))  sys.cdvdman.flags |= CDVDMAN_COMPAT_ALARM_CB;
+                if (!strcmp(v.u.s, "YIELD_CB"))  sys.cdvdman.flags |= CDVDMAN_COMPAT_YIELD_CB;
             }
         }
     }
@@ -377,6 +378,9 @@ int load_config(toml_datum_t t)
     toml_string_in_overwrite(t, "default_gc",     &sys.sGC);
     toml_string_in_overwrite(t, "default_gsm",    &sys.sGSM);
     toml_string_in_overwrite(t, "default_cfg",    &sys.sCFGFile);
+    toml_string_in_overwrite(t, "default_dev9",   &sys.sDEV9);
+    toml_string_in_overwrite(t, "default_log",    &sys.sLog);
+    toml_string_in_overwrite(t, "dev9",           &sys.sDEV9Game);
     toml_bool_in_overwrite  (t, "default_dbc",    &sys.bDebug);
     toml_bool_in_overwrite  (t, "default_logo",   &sys.bLogo);
 
@@ -485,6 +489,11 @@ static void config_preload(const char *name)
         if (module_load(m) < 0)
             g_preload.count--; // the error is printed; a game that needs it fails later
     }
+}
+
+void config_preload_file(const char *name)
+{
+    config_preload(name);
 }
 
 void config_preload_compat(toml_datum_t compat)

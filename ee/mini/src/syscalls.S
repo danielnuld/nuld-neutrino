@@ -22,12 +22,12 @@
     SYSCALL RemoveDmacHandler, __NR_RemoveDmacHandler
     SYSCALL _EnableDmac, __NR__EnableDmac
     SYSCALL _DisableDmac, __NR__DisableDmac
+    SYSCALL CreateThread, __NR_CreateThread
+    SYSCALL StartThread, __NR_StartThread
     SYSCALL GetThreadId, __NR_GetThreadId
     SYSCALL SleepThread, __NR_SleepThread
     SYSCALL AddIntcHandler, __NR_AddIntcHandler // NULD: the IGR's thread and VBLANK handler
     SYSCALL _EnableIntc, __NR__EnableIntc
-    SYSCALL CreateThread, __NR_CreateThread
-    SYSCALL StartThread, __NR_StartThread
     SYSCALL ChangeThreadPriority, __NR_ChangeThreadPriority
     SYSCALL SuspendThread, __NR_SuspendThread
     SYSCALL ResumeThread, __NR_ResumeThread

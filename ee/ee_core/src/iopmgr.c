@@ -153,6 +153,46 @@ static int Reset_Iop(const char *arg, int mode)
 }
 
 //---------------------------------------------------------------------------
+// The CDVDMAN version for a reboot with these images (UDNL's arguments): of
+// the last image that has a CDVDMAN, else the console's own
+static u16 cdvd_ver_for(const char *cmd, int len)
+{
+    u16 ver = eec.cdvd_ver_rom;
+    int i = 0, j;
+
+    while (i < len) {
+        if (cmd[i] == ' ' || cmd[i] == '\0') {
+            i++;
+            continue;
+        }
+        u32 h = eec_path_hash(&cmd[i], len - i);
+        for (j = 0; j < eec.ioprp_count && j < EEC_IOPRP_MAX; j++)
+            if (eec.ioprp[j].hash == h && eec.ioprp[j].cdvd_ver != 0)
+                ver = eec.ioprp[j].cdvd_ver;
+        while (i < len && cmd[i] != ' ' && cmd[i] != '\0')
+            i++;
+    }
+    return ver;
+}
+
+// Set cdvdman_emu's version setting in the copy of the IOPRP image on the IOP
+// (the image in EE memory stays as it is: it is checksummed)
+static void set_cdvd_ver(const u8 *img, u8 *iop_img, u16 ver)
+{
+    static u8 blk[32] __attribute__((aligned(64)));
+    u32 off = eec.cdvd_ver_offset, base = off & ~0xF;
+    u32 size = (off + 2 - base) > 16 ? 32 : 16;
+
+    if (off == 0)
+        return;
+    memcpy(blk, &img[base], size);
+    blk[off - base] = ver & 0xFF;
+    blk[off - base + 1] = ver >> 8;
+    CopyToIop(blk, size, iop_img + base);
+    DPRINTF("CDVDMAN version 0x%x\n", ver);
+}
+
+//---------------------------------------------------------------------------
 // Reset IOP to include our modules
 void New_Reset_Iop(const char *arg, int arglen)
 {
@@ -193,6 +233,8 @@ void New_Reset_Iop(const char *arg, int arglen)
         strncpy(udnl_mod, "rom0:UDNL", 10);
     }
 
+    u16 cdvd_ver = cdvd_ver_for(udnl_cmd, udnl_cmdlen);
+
     // Add our own IOPRP image
     strncpy(&udnl_cmd[udnl_cmdlen], "img0:", 6);
     udnl_cmdlen += 6;
@@ -212,6 +254,7 @@ void New_Reset_Iop(const char *arg, int arglen)
     length_rounded = (size_IOPRP_img + 0xF) & ~0xF;
     pIOP_buffer = SifAllocIopHeap(length_rounded);
     CopyToIop(IOPRP_img, length_rounded, pIOP_buffer);
+    set_cdvd_ver(IOPRP_img, pIOP_buffer, cdvd_ver);
 
     // Patch imgdrv.irx to point to the IOPRP
     for (i = 0; i < size_imgdrv_irx; i += 4) {
@@ -426,7 +469,9 @@ static int Hook_SifSetReg(u32 register_num, int register_value)
         return 0;
     } else if (set_reg_hook == 2 && register_num == SIF_SYSREG_RPCINIT && register_value == 0) {
         set_reg_hook--;
-        return 0;
+        // Not ignored: the game's sceSifInitRpc must do its handshake with the IOP, which sets
+        // the game's own SIF software register 0 (fakemod answers it). Roland Garros 2002 waits
+        // for that register itself.
     } else if (set_reg_hook == 1 && register_num == SIF_SYSREG_SUBADDR && register_value == (int)NULL) {
         set_reg_hook--;
         if (eec.flags & EECORE_FLAG_UNHOOK) {
@@ -453,11 +498,13 @@ static int Hook_SifSetReg(u32 register_num, int register_value)
 // No printf and keep as simple as possible!
 static int Hook_SifGetReg(u32 register_num)
 {
-    if (get_reg_hook == 1 && register_num == SIF_REG_SMFLAG) {
-        get_reg_hook--;
-        return 0;
-    } else if (get_reg_hook != 0) {
-        BGERROR(COLOR_FUNC_IOPREBOOT, 4);
+    if (get_reg_hook != 0) {
+        get_reg_hook = 0;
+        // The game polls whether the reboot is done: the first time it is not
+        if (register_num == SIF_REG_SMFLAG)
+            return 0;
+        // Any other register: the game does not wait for the reboot. Grandia III
+        // has "while (!sceSifSyncIop);" and goes straight on to sceSifInitRpc.
     }
 
     return Old_SifGetReg(register_num);

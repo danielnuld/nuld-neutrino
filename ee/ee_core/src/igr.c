@@ -55,8 +55,8 @@ static vu32 *const dma_chcr[] = {(vu32 *)0x10008000, (vu32 *)0x10009000, (vu32 *
 #define CDVD_S_NODATA 0x40
 
 // Return progress, shown as the screen colour (the GS is reset, so its background is all that is displayed):
-// blue thread awake, magenta RPC up, green IOP reset sent, yellow IOP rebooted, white LoadExecPS2 of the exit ELF,
-// red LoadExecPS2 returned (then the browser)
+// blue thread awake, magenta RPC up, green IOP reset sent, yellow IOP rebooted, light blue its RPC answers, orange
+// resetspu being run, white LoadExecPS2 of the exit ELF, red LoadExecPS2 returned (then the browser)
 #define STAGE(c) (*GS_REG_PMODE = 0, *GS_REG_BGCOLOR = (c))
 
 typedef struct
@@ -309,7 +309,9 @@ static void IGR_Thread(void *arg)
     // Finish the SIF handshake with the new IOP (EELOAD cannot use it otherwise), and stop the game's SPU2 DMA (the
     // looping sound): left running, it hangs the BIOS's CLEARSPU when OSDSYS starts. Both as OPL
     services_start();
+    STAGE(COLOR_LBLUE);
     sbv_patch_enable_lmb();
+    STAGE(GSCOLOR32(255, 128, 0));
     SifExecModuleBuffer(resetspu_irx, size_resetspu_irx, 0, NULL, NULL);
     services_exit();
     // Leave as any program does: LoadExecPS2 drops the game's threads and handlers, and the BIOS's EELOAD loads the

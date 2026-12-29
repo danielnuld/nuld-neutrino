@@ -49,6 +49,7 @@ int img_read(int fd, void *buf, int n);
 
 
 struct SModule mod_ee_core;
+struct SModule mod_spu2init = {.sFileName = "spu2init.irx"};
 
 void print_usage()
 {
@@ -64,9 +65,22 @@ void print_usage()
     printf("                    - udpfs  (file system)\n");
     printf("                    - ilink  (block device)\n");
     printf("                    - mmce   (file system)\n");
-    printf("                    - smb    (file system, read-only)\n");
+    printf("                    - smb    (file system, read/write)\n");
     printf("                    - nfs    (file system, read-only)\n");
     printf("                    - dvr    (file system, PSX DVR)\n");
+    printf("                    Old names still accepted: ata-net, udpbd-hdd, udpfs-hdd\n");
+    printf("                    (= -dev9=share) and usb-debug (= -bsd=usb -log=udp)\n");
+    printf("\n");
+    printf("  -dev9=<mode>      What the game sees of the DEV9 (network adapter and internal HDD),\n");
+    printf("                    when neutrino uses the DEV9 itself (ata, udpbd, udpfs, smb, nfs, -log=udp):\n");
+    printf("                    - hide  (game sees no network adapter and no HDD) (default)\n");
+    printf("                    - share (game may use the part neutrino does not use)\n");
+    printf("                    Default: share with an emulated HDD (-ata0/-ata1) and for\n");
+    printf("                    the games in compat.toml that use the HDD or network\n");
+    printf("\n");
+    printf("  -log=<mode>       Send neutrino's log to:\n");
+    printf("                    - no  (default)\n");
+    printf("                    - udp (UDP broadcast on port 18194, uses the network adapter)\n");
     printf("\n");
     printf("  -bsdfs=<driver>   Backing store fileystem drivers used for block device, supported are:\n");
     printf("                    - exfat (default)\n");
@@ -298,6 +312,18 @@ static uint8_t *rac_place(irxtab_t *tab, uint8_t *end)
     return top;
 }
 
+// NULD: the most that ra_place or rac_place takes from end on. What changes goes past the modules' checksum
+static size_t ra_room(uint8_t *end)
+{
+    uint8_t *mark = (uint8_t *)sys.eecore.ModStorageStart + EEC_MOD_CHECKSUM_COUNT * 4096;
+    size_t n = end < mark ? mark - end : 0;
+    if (ra_file != NULL)
+        n += ra_file_len + 4096;
+    if (rac_file != NULL)
+        n += rac_file_len + sizeof(struct ra_save) + rac_state_size((const rac_hdr *)rac_file) + 256;
+    return ra_file != NULL || rac_file != NULL ? n : 0;
+}
+
 // ORBIT phase 16b: place the watch list at end, the mailbox and snapshot buffer past the module checksum, and write
 // the mailbox address into the agent's "mbox=00000000" argument. Returns the new end of module storage.
 static uint8_t *ra_place(const char *path, irxtab_t *tab, uint8_t *end)
@@ -387,6 +413,10 @@ static int parse_cmdline_args(int argc, char *argv[], int *out_iELFArgcStart)
             sys.sGSM = &argv[i][5];
         else if (!strncmp(argv[i], "-cfg=", 5))
             sys.sCFGFile = &argv[i][5];
+        else if (!strncmp(argv[i], "-dev9=", 6))
+            sys.sDEV9 = &argv[i][6];
+        else if (!strncmp(argv[i], "-log=", 5))
+            sys.sLog = &argv[i][5];
         else if (!strncmp(argv[i], "-cwd=", 5))
             continue; // already handled before config loading
         else if (!strncmp(argv[i], "-dbc", 4))
@@ -590,10 +620,12 @@ static uint8_t *build_irx_table(int dvd_active)
     irxtable->count   = 0;
 
     // Patch IOPRP.img with our custom modules (CDVDMAN, CDVDFSV, EESYNC)
-    if (dvd_active)
-        ioprp_size = patch_IOPRP_image((struct romdir_entry *)irxptr, ioprp_img_full.romdir, &drv.mod);
-    else
-        ioprp_size = patch_IOPRP_image((struct romdir_entry *)irxptr, ioprp_img_dvd.romdir, &drv.mod);
+    const struct romdir_entry *ioprp_dir = dvd_active ? ioprp_img_full.romdir : ioprp_img_dvd.romdir;
+    ioprp_size = patch_IOPRP_image((struct romdir_entry *)irxptr, ioprp_dir, &drv.mod);
+    if (skip_zero_word(irxptr, ioprp_size) != irxptr) {
+        irxptr     = skip_zero_word(irxptr, ioprp_size);
+        ioprp_size = patch_IOPRP_image((struct romdir_entry *)irxptr, ioprp_dir, &drv.mod);
+    }
     irxptr_tab->size = ioprp_size;
     irxptr_tab->ptr  = irxptr;
     irxptr_tab++;
@@ -629,8 +661,168 @@ static uint8_t *build_irx_table(int dvd_active)
 }
 
 /*
+ * DEV9 (network adapter and internal HDD): the parts neutrino uses itself,
+ * and whether the game may use the rest (-dev9=hide|share)
+ */
+static int dev9_use_ata, dev9_use_net, dev9_use_dvr;
+
+static int dev9_used(void)
+{
+    return dev9_use_ata || dev9_use_net || dev9_use_dvr;
+}
+
+// The old driver variants, now options
+static const struct {
+    const char *name;
+    const char *bsd;
+    const char *dev9;
+    const char *log;
+} bsd_alias[] = {
+    {"ata-net",   "ata",   "share", NULL},
+    {"udpbd-hdd", "udpbd", "share", NULL},
+    {"udpfs-hdd", "udpfs", "share", NULL},
+    {"usb-debug", "usb",   NULL,    "udp"},
+};
+
+static void bsd_apply_alias(void)
+{
+    unsigned int i;
+
+    for (i = 0; i < sizeof(bsd_alias) / sizeof(bsd_alias[0]); i++) {
+        if (strcmp(sys.sBSD, bsd_alias[i].name) != 0)
+            continue;
+        printf("INFO: -bsd=%s is now -bsd=%s %s%s\n", bsd_alias[i].name, bsd_alias[i].bsd,
+               bsd_alias[i].dev9 ? "-dev9=" : "-log=", bsd_alias[i].dev9 ? bsd_alias[i].dev9 : bsd_alias[i].log);
+        sys.sBSD = (char *)bsd_alias[i].bsd;
+        if (bsd_alias[i].dev9 != NULL && sys.sDEV9 == NULL)
+            sys.sDEV9 = (char *)bsd_alias[i].dev9;
+        if (bsd_alias[i].log != NULL && sys.sLog == NULL)
+            sys.sLog = (char *)bsd_alias[i].log;
+        return;
+    }
+}
+
+static const char *dev9_mode(int ata_emu)
+{
+    if (dev9_use_dvr)
+        return "share"; // the PSX DVR shares it with the console
+    if (sys.sDEV9 != NULL)
+        return sys.sDEV9;
+    if (ata_emu)
+        return "share"; // the game's HDD modules need DEV9 for the emulated HDD
+    if (sys.sDEV9Game != NULL) {
+        if (!strcmp(sys.sDEV9Game, "hide") || !strcmp(sys.sDEV9Game, "share"))
+            return sys.sDEV9Game;
+        printf("WARNING: per-game dev9 = \"%s\" not supported\n", sys.sDEV9Game);
+    }
+    return "hide";
+}
+
+// The game's DEV9: neutrino's DEV9 driver, and the game's modules for the
+// parts neutrino uses faked
+static int dev9_apply(const char *mode)
+{
+    int hide = !strcmp(mode, "hide");
+
+    printf("DEV9: neutrino uses the %s, %s\n",
+           dev9_use_dvr ? "DVR" : (dev9_use_ata && dev9_use_net) ? "HDD and network" : dev9_use_ata ? "HDD" : "network",
+           hide ? "the game sees no DEV9" : "the game may use the rest");
+    if (hide)
+        return load_config_file("dev9-hide", NULL);
+    if (load_config_file("dev9-share", NULL) < 0)
+        return -1;
+    if (dev9_use_ata && load_config_file("dev9-fake-ata", NULL) < 0)
+        return -1;
+    if (dev9_use_net && load_config_file("dev9-fake-net", NULL) < 0)
+        return -1;
+    return 0;
+}
+
+// dev9-load.toml's DEV9: done after the load environment, the game's DEV9
+// config takes its place. The entry stays (other code may point into the
+// list), without a name or environment.
+static void dev9_load_drop(void)
+{
+    struct SModule *m = modlist_get_by_name(&drv.mod, "dev9_ns.irx");
+
+    if (m == NULL || m->env != MOD_ENV_LE)
+        return;
+    free(m->pData);
+    m->pData = NULL;
+    m->iSize = 0;
+    m->env   = 0;
+    m->sFileName[0] = '\0';
+}
+
+// Modules added after the IOP reboot: read before it, or (QuickBoot) now
+static int modules_late_ready(void)
+{
+    int i;
+
+    config_preload_fill(&drv.mod);
+    for (i = 0; i < drv.mod.count; i++) {
+        struct SModule *pm = &drv.mod.mod[i];
+        if (!(pm->env & MOD_ENV_EE) || pm->pData != NULL)
+            continue;
+        if (sys.bQuickBoot == 0 || module_load(pm) < 0) {
+            printf("ERROR: module %s is not loaded\n", pm->sFileName);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/*
  * Main neutrino loader function
  */
+/*
+ * ExecPS2 from thread 1. The program keeps the number of the thread that calls
+ * ExecPS2, and a launcher can have started neutrino in another one. After a
+ * boot from disc a game's main thread is thread 1, and some games rely on it:
+ * they wake their main thread by that number (Vampire: Darkstalkers Collection).
+ */
+static struct {
+    void *entry;
+    int argc;
+    char **argv;
+} exec_args;
+
+static void exec_thread(void *arg)
+{
+    (void)arg;
+    ExecPS2(exec_args.entry, NULL, exec_args.argc, exec_args.argv);
+}
+
+static void exec_as_thread_1(void *entry, int argc, char **argv)
+{
+    static uint8_t stack[2048] __attribute__((aligned(16)));
+    extern uint8_t _gp[];
+    ee_thread_t thread = {0};
+    int id;
+
+    exec_args.entry = entry;
+    exec_args.argc  = argc;
+    exec_args.argv  = argv;
+
+    if (GetThreadId() != 1) {
+        thread.func             = &exec_thread;
+        thread.stack            = stack;
+        thread.stack_size       = sizeof(stack);
+        thread.gp_reg           = _gp;
+        thread.initial_priority = 1;
+        // The kernel chooses the number: create threads until it is 1. Only
+        // that one starts, and ExecPS2 deletes the others.
+        do {
+            id = CreateThread(&thread);
+        } while (id > 1);
+        if (id == 1 && StartThread(id, NULL) == id)
+            SleepThread();
+        printf("WARNING: thread 1 is not available, the game runs in thread %d\n", GetThreadId());
+    }
+
+    exec_thread(NULL);
+}
+
 int main(int argc, char *argv[])
 {
     int i, j;
@@ -641,6 +833,7 @@ int main(int argc, char *argv[])
     int64_t iso_size = 0;
     uint32_t layer1_lba_start = 0;
     int iELFArgcStart;
+    int dev9_late = 0;
 
     printf("--------------------------------\n");
     printf("- Neutrino PS2 Device Emulator\n");
@@ -795,13 +988,15 @@ int main(int argc, char *argv[])
                 case '0': case '1': case '2': case '3': case '4':
                 case '5': case '6': case '7': case '8': case '9':
                 {
-                    const char mode[] = {'M', 'O', 'D', 'E', *c};
+                    const char mode[] = {'M', 'O', 'D', 'E', *c, '\0'};
                     toml_datum_t t_mode = toml_get(toml_compat.toptab, mode);
-                    if (t_mode.type == TOML_TABLE) {
-                        if (load_config(t_mode) < 0) {
-                            printf("ERROR: failed to load %s\n", mode);
-                            return -1;
-                        }
+                    if (t_mode.type != TOML_TABLE) {
+                        printf("ERROR: %s not found in compat.toml\n", mode);
+                        return -1;
+                    }
+                    if (load_config(t_mode) < 0) {
+                        printf("ERROR: failed to load %s\n", mode);
+                        return -1;
                     }
                     break;
                 }
@@ -861,10 +1056,80 @@ int main(int argc, char *argv[])
     /*
      * Load backing store driver settings
      */
+    bsd_apply_alias();
+    if (sys.sLog != NULL && !strcmp(sys.sLog, "no"))
+        sys.sLog = NULL;
+    if (sys.sLog != NULL && strcmp(sys.sLog, "udp") != 0) {
+        printf("ERROR: -log=%s not supported\n", sys.sLog);
+        return -1;
+    }
+    if (sys.sDEV9 != NULL && strcmp(sys.sDEV9, "hide") != 0 && strcmp(sys.sDEV9, "share") != 0) {
+        printf("ERROR: -dev9=%s not supported\n", sys.sDEV9);
+        return -1;
+    }
+
+    toml_result_t toml_bsd = {0};
+    if (strcmp(sys.sBSD, "no") != 0) {
+        toml_bsd = load_config_file_toml("bsd", sys.sBSD);
+        if (!toml_bsd.ok) {
+            printf("ERROR: driver %s failed\n", sys.sBSD);
+            return -1;
+        }
+        // The DEV9 parts it uses
+        toml_datum_t use = toml_get(toml_bsd.toptab, "dev9_use");
+        if (use.type == TOML_STRING) {
+            if (!strcmp(use.u.s, "ata"))
+                dev9_use_ata = 1;
+            else if (!strcmp(use.u.s, "net"))
+                dev9_use_net = 1;
+            else if (!strcmp(use.u.s, "dvr"))
+                dev9_use_dvr = 1;
+            else
+                printf("WARNING: dev9_use = \"%s\" not supported\n", use.u.s);
+        }
+    }
+    int log_modules = (sys.sLog != NULL && !dev9_use_net); // a network driver has them already
+    if (sys.sLog != NULL)
+        dev9_use_net = 1;
+
+    if (strcmp(sATAMode, "no") != 0 && dev9_use_ata) {
+        printf("ERROR: HDD emulation (-ata0/-ata1) is not possible with -bsd=ata:\n");
+        printf("       the internal HDD is in use by neutrino\n");
+        return -1;
+    }
+    if (strcmp(sATAMode, "no") != 0 && dev9_used() && sys.sDEV9 != NULL && !strcmp(sys.sDEV9, "hide")) {
+        printf("ERROR: -dev9=hide: the game would not find the emulated HDD (-ata0/-ata1)\n");
+        return -1;
+    }
+
+    /*
+     * DEV9 first: neutrino's drivers need it. Which DEV9 the game sees depends
+     * on the game: without a game ID yet (-elf=auto), the choice is made after
+     * the IOP reboot, from the configs read now
+     */
+    if (dev9_used()) {
+        if (strcmp(sys.sELFFile, "auto") != 0) {
+            if (dev9_apply(dev9_mode(strcmp(sATAMode, "no") != 0)) < 0)
+                return -1;
+        } else {
+            if (load_config_file("dev9-load", NULL) < 0)
+                return -1;
+            if (sys.bQuickBoot == 0) {
+                config_preload_file("dev9-hide");
+                config_preload_file("dev9-share");
+                config_preload_file("dev9-fake-ata");
+                config_preload_file("dev9-fake-net");
+            }
+            dev9_late = 1;
+        }
+    }
+
     if (!strcmp(sys.sBSD, "no")) {
         // Load nothing
     } else {
-        if (load_config_file("bsd", sys.sBSD) < 0) {
+        int rv = load_config(toml_bsd.toptab);
+        toml_free(toml_bsd);
+        if (rv < 0) {
             printf("ERROR: driver %s failed\n", sys.sBSD);
             return -1;
         }
@@ -880,6 +1145,11 @@ int main(int argc, char *argv[])
             printf("ERROR: driver %s failed\n", sys.sBSDFS);
             return -1;
         }
+    }
+
+    if (log_modules && load_config_file("log", sys.sLog) < 0) {
+        printf("ERROR: log %s failed\n", sys.sLog);
+        return -1;
     }
 
     /*
@@ -931,6 +1201,8 @@ int main(int argc, char *argv[])
         printf("ERROR: failed to load ee_core\n");
         return -1;
     }
+    if (module_load(&mod_spu2init) < 0)
+        printf("WARNING: the SPU2 keeps the launcher's settings\n");
     if (modlist_load(&drv.mod, (sys.bQuickBoot == 0) ? (MOD_ENV_LE | MOD_ENV_EE) : MOD_ENV_EE) < 0) {
         printf("ERROR: failed to load drv.mod\n");
         return -1;
@@ -992,6 +1264,18 @@ int main(int argc, char *argv[])
             fileXioInit();
     }
 
+    // An IOP reboot does not reset the SPU2, so it still has the launcher's
+    // settings: set it as a boot from disc leaves it. Only once: an IOP reboot by
+    // the game keeps the game's settings. The module does not stay resident.
+    if (mod_spu2init.pData != NULL) {
+        int rv = 0;
+        if (sys.bQuickBoot == 1)
+            sbv_patch_enable_lmb();
+        int id = SifExecModuleBuffer(mod_spu2init.pData, mod_spu2init.iSize, 0, NULL, &rv);
+        if (id < 0)
+            printf("WARNING: could not start %s (%d)\n", mod_spu2init.sFileName, id);
+    }
+
     // Load EE_CORE settings
     struct ee_core_data *set_ee_core = module_get_settings(&mod_ee_core);
 
@@ -1033,6 +1317,12 @@ int main(int argc, char *argv[])
 
         if (setup_dvd_iso(sDVDFile, &iso_size, &layer1_lba_start) < 0)
             return -1;
+
+        // Which CDVDMAN version cdvdman_emu stands in for: the one of the
+        // game's IOPRP image at each IOP reboot, else the console's own
+        sys.eecore.cdvd_ver_rom = rom0_cdvdman_version();
+        printf("- rom0 CDVDMAN 0x%x\n", sys.eecore.cdvd_ver_rom);
+        sys.eecore.ioprp_count = iso_scan_ioprp(sDVDFile, sys.eecore.ioprp, EEC_IOPRP_MAX);
     }
 
     /*
@@ -1101,6 +1391,16 @@ int main(int argc, char *argv[])
                 }
             }
         }
+
+        // The game's DEV9, now that the game is known
+        if (dev9_late) {
+            dev9_load_drop();
+            if (dev9_apply(dev9_mode(strcmp(sATAMode, "no") != 0)) < 0)
+                return -1;
+            if (modules_late_ready() < 0)
+                return -1;
+        }
+
         // Now free the entire compat.toml table, we no longer need it
         toml_free(toml_compat);
     }
@@ -1185,46 +1485,59 @@ int main(int argc, char *argv[])
         racp_open(fhi_active ? sDVDFile : NULL);
 
     /*
-     * PS2 Logo: determine region and whether a patch is needed.
+     * Region of the console and of the game: for the video mode at the game's start and for the PS2 logo.
      * Must be done before copying settings so flags are included in *set_ee_core.
      */
+    int consoleKnown = (romver[4] == 'E' || romver[4] == 'J' || romver[4] == 'A' ||
+                        romver[4] == 'C' || romver[4] == 'H');
+    int consolePAL   = (romver[4] == 'E');
+
+    // Determine game region from VMODE in already-loaded SYSTEM.CNF
+    int gameKnown = 0, gamePAL = 0;
+    char *vmode = strstr(system_cnf_data, "VMODE");
+    if (vmode) {
+        gamePAL   = (strstr(vmode, "PAL") != NULL);
+        gameKnown = 1;
+    }
+    // Fall back to GameID prefix
+    if (!gameKnown && sGameID[0]) {
+        if (!strncmp(sGameID, "SLES", 4) || // Sony Licensed Europe
+            !strncmp(sGameID, "SCES", 4) || // Sony CE Europe
+            !strncmp(sGameID, "SLED", 4) || // Sony Licensed Europe Demo
+            !strncmp(sGameID, "SCED", 4)) { // Sony CE Europe Demo
+            gamePAL = 1; gameKnown = 1;
+        } else if (!strncmp(sGameID, "SLUS", 4) || // Sony Licensed US
+                   !strncmp(sGameID, "SCUS", 4) || // Sony CE US
+                   !strncmp(sGameID, "SLPS", 4) || // Sony Licensed PS Japan
+                   !strncmp(sGameID, "SLPM", 4) || // Sony Licensed PS Media Japan
+                   !strncmp(sGameID, "SCPS", 4) || // Sony CE PS Japan
+                   !strncmp(sGameID, "SCAJ", 4) || // Sony CE Asia Japan
+                   !strncmp(sGameID, "SLAJ", 4) || // Sony Licensed Asia Japan
+                   !strncmp(sGameID, "SLKA", 4) || // Sony Licensed Korea
+                   !strncmp(sGameID, "PAPX", 4) || // Promotional Asia/Japan (promo, demos)
+                   !strncmp(sGameID, "SRPM", 4)) { // Special Retail Promo (limited/special editions)
+            gamePAL = 0; gameKnown = 1;
+        }
+    }
+
+    printf("Region: console=%s game=%s\n",
+           consoleKnown ? (consolePAL ? "PAL" : "NTSC") : "unknown",
+           gameKnown    ? (gamePAL    ? "PAL" : "NTSC") : "unknown");
+
+    /*
+     * Video mode at the game's start: a console's browser leaves the mode of its region set, and some
+     * games measure the vsync before they set their own mode (Spyro: Enter the Dragonfly calibrates its
+     * clock against it). Start a game of the other region in its own region's mode, as its console would.
+     */
+    if (consoleKnown && gameKnown && consolePAL != gamePAL) {
+        sys.eecore.flags |= gamePAL ? EECORE_FLAG_VMODE_PAL : EECORE_FLAG_VMODE_NTSC;
+        printf("Video mode at start: %s\n", gamePAL ? "PAL" : "NTSC");
+    }
+
+    /*
+     * PS2 Logo: whether a patch is needed.
+     */
     if (sys.bLogo) {
-        int consoleKnown = (romver[4] == 'E' || romver[4] == 'J' || romver[4] == 'A' ||
-                            romver[4] == 'C' || romver[4] == 'H');
-        int consolePAL   = (romver[4] == 'E');
-
-        // Determine game region from VMODE in already-loaded SYSTEM.CNF
-        int gameKnown = 0, gamePAL = 0;
-        char *vmode = strstr(system_cnf_data, "VMODE");
-        if (vmode) {
-            gamePAL   = (strstr(vmode, "PAL") != NULL);
-            gameKnown = 1;
-        }
-        // Fall back to GameID prefix
-        if (!gameKnown && sGameID[0]) {
-            if (!strncmp(sGameID, "SLES", 4) || // Sony Licensed Europe
-                !strncmp(sGameID, "SCES", 4) || // Sony CE Europe
-                !strncmp(sGameID, "SLED", 4) || // Sony Licensed Europe Demo
-                !strncmp(sGameID, "SCED", 4)) { // Sony CE Europe Demo
-                gamePAL = 1; gameKnown = 1;
-            } else if (!strncmp(sGameID, "SLUS", 4) || // Sony Licensed US
-                       !strncmp(sGameID, "SCUS", 4) || // Sony CE US
-                       !strncmp(sGameID, "SLPS", 4) || // Sony Licensed PS Japan
-                       !strncmp(sGameID, "SLPM", 4) || // Sony Licensed PS Media Japan
-                       !strncmp(sGameID, "SCPS", 4) || // Sony CE PS Japan
-                       !strncmp(sGameID, "SCAJ", 4) || // Sony CE Asia Japan
-                       !strncmp(sGameID, "SLAJ", 4) || // Sony Licensed Asia Japan
-                       !strncmp(sGameID, "SLKA", 4) || // Sony Licensed Korea
-                       !strncmp(sGameID, "PAPX", 4) || // Promotional Asia/Japan (promo, demos)
-                       !strncmp(sGameID, "SRPM", 4)) { // Special Retail Promo (limited/special editions)
-                gamePAL = 0; gameKnown = 1;
-            }
-        }
-
-        printf("Logo: console=%s game=%s\n",
-               consoleKnown ? (consolePAL ? "PAL" : "NTSC") : "unknown",
-               gameKnown    ? (gamePAL    ? "PAL" : "NTSC") : "unknown");
-
         // Enable logo if regions match (no patch needed),
         // or if both are known and differ (patch handles mismatch).
         // Skip logo if region cannot be determined to avoid showing the wrong one.
@@ -1312,6 +1625,19 @@ int main(int argc, char *argv[])
     if (irxptr_end == NULL)
         return -1;
 
+    // Where cdvdman_emu's version setting is in the IOPRP image: ee_core sets
+    // it at each IOP reboot
+    sys.eecore.cdvd_ver_offset = 0;
+    if (sDVDFile != NULL && set_cdvdman != NULL) {
+        struct SModule *mod = modlist_get_by_name(&drv.mod, "cdvdman_emu.irx");
+        const irxtab_t *tab = (const irxtab_t *)sys.eecore.ModStorageStart;
+        const struct romdir_entry *img = (const struct romdir_entry *)tab->modules[0].ptr;
+        uint32_t file = romdir_file_offset(img, "CDVDMAN");
+
+        if (mod != NULL && file != 0 && modlist_get_by_udnlname(&drv.mod, "CDVDMAN") == mod)
+            sys.eecore.cdvd_ver_offset = file + ((uint8_t *)&set_cdvdman->cdvd_ver - (uint8_t *)mod->pData);
+    }
+
     //
     // Set EE_CORE settings before loading into place
     //
@@ -1321,6 +1647,7 @@ int main(int argc, char *argv[])
 
     // Append cheat data after IRX table and point CheatList to it
     if (sys.cheats != NULL && sys.cheats_count > 0) {
+        irxptr_end = skip_zero_word(irxptr_end, (sys.cheats_count + 2) * sizeof(uint32_t));
         uint32_t *cheatptr = (uint32_t *)irxptr_end;
         memcpy(cheatptr, sys.cheats, sys.cheats_count * sizeof(uint32_t));
         cheatptr[sys.cheats_count]     = 0;
@@ -1329,6 +1656,7 @@ int main(int argc, char *argv[])
         irxptr_end = (uint8_t *)(cheatptr + sys.cheats_count + 2);
     }
 
+    irxptr_end = skip_zero_word(irxptr_end, ra_room(irxptr_end));
     if (ra_path != NULL) // ORBIT phase 16b
         irxptr_end = ra_place(ra_path, irxtable, irxptr_end);
     if (rac_path != NULL) // NULD route C prototype
@@ -1338,6 +1666,9 @@ int main(int argc, char *argv[])
     irxptr_end = (uint8_t *)(((uint32_t)irxptr_end + 15) & ~15);
     sys.eecore.ModStorageEnd = irxptr_end;
     sys.eecore.IgrLang = igr_lang; // ORBIT phase 18 (the menu's save buffer stays in ee_core: #12)
+
+    // The word between the modules that games expect to be 0
+    memset((void *)EEC_ZERO_WORD_2, 0, EEC_ZERO_SIZE);
 
     // Add simple checksum over the module data
     uint32_t *pms = (uint32_t *)irxtable;
@@ -1478,7 +1809,7 @@ int main(int argc, char *argv[])
 
     FlushCache(0); // ORBIT: see patch_neutrino.py
     FlushCache(2);
-    ExecPS2((void *)eh->entry, NULL, ee_core_argc, ee_core_argv);
+    exec_as_thread_1((void *)eh->entry, ee_core_argc, ee_core_argv);
 
     return 0;
 }

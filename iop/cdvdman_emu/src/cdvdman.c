@@ -7,6 +7,7 @@
 #include "internal.h"
 #include "xmodload.h"
 #include "cdvdman_read.h"
+#include "stream.h"
 #include "libcdvd-common.h"
 
 IRX_ID(MODNAME, 1, 1);
@@ -25,7 +26,6 @@ static unsigned int event_alarm_cb(void *args);
 struct cdvdman_cb_data
 {
     sceCdCBFunc user_cb;
-    StmCallback_t stm0_cb;
     int reason;
 };
 
@@ -102,29 +102,6 @@ sceCdlLOCCD *sceCdIntToPos(u32 i, sceCdlLOCCD *p)
 }
 
 //-------------------------------------------------------------------------
-StmCallback_t cdvdman_read_set_stm0_callback(StmCallback_t func)
-{
-    int oldstate;
-    StmCallback_t old_func;
-
-    M_DEBUG("%s(0x%X)\n", __FUNCTION__, func);
-
-    if (sceCdSync(1)) {
-        M_DEBUG("%s(0x%X) cdvd busy, failed to set callback\n", __FUNCTION__, func);
-        return NULL;
-    }
-
-    CpuSuspendIntr(&oldstate);
-
-    old_func = cb_data.stm0_cb;
-    cb_data.stm0_cb = func;
-
-    CpuResumeIntr(oldstate);
-
-    return old_func;
-}
-
-//-------------------------------------------------------------------------
 sceCdCBFunc sceCdCallback(sceCdCBFunc func)
 {
     int oldstate;
@@ -132,7 +109,7 @@ sceCdCBFunc sceCdCallback(sceCdCBFunc func)
 
     M_DEBUG("%s(0x%X)\n", __FUNCTION__, func);
 
-    if (sceCdSync(1)) {
+    if (sync_flag_locked) {
         M_DEBUG("%s(0x%X) cdvd busy, failed to set callback\n", __FUNCTION__, func);
         return NULL;
     }
@@ -228,6 +205,7 @@ static int cb_timer = -1;
 static int cb_timer_irq;
 
 static volatile int cb_timer_armed;
+#define CB_TIMER_CHECK 36864 // 1ms of the 36.864MHz system clock
 
 // Acknowledge the timer's interrupt request in the interrupt controller
 static void cb_timer_ack(void)
@@ -249,6 +227,37 @@ static int cb_timer_intr(void *args)
     return 1;
 }
 
+// The timer's interrupt request can get lost on a real PS2. The timer's status
+// then keeps saying that the compare value was reached, and it makes no new
+// request until that status is read, so the callback would never come. Read it
+// for as long as the callback has not come; the timer, which repeats, then
+// makes a new request 100us later. The callback itself is not called from here
+static unsigned int cb_timer_check(void *args)
+{
+    if (cb_timer_armed)
+        GetTimerStatus(cb_timer);
+    return CB_TIMER_CHECK;
+}
+
+// A game's module can ask for a timer at any time, also while a callback is
+// pending, and not every module copes without one: NU_SOUND of Ace Combat
+// (IOP delay on a 32-bit timer with prescale 256) then waits forever. The
+// thread manager and that request leave no other timer, so a 32-bit timer is
+// not the first choice. Timers 0 and 1 are not either: padman 4.3 programs
+// them without allocating them, so they only look free, and allocating one
+// already clears its mode. That leaves timer 2, the only 16-bit timer with a
+// prescaler, which is how to ask for it; 16 bits are enough here. A game that
+// keeps timer 2 for itself (Shadow Hearts Covenant) leaves a 32-bit one
+static int cb_timer_alloc(void)
+{
+    int timer = AllocHardTimer(TC_SYSCLOCK, 16, 8);
+
+    if (timer < 0)
+        timer = AllocHardTimer(TC_SYSCLOCK, 32, 1);
+
+    return timer;
+}
+
 //--------------------------------------------------------------
 /*
  * The real CDVDMAN calls the callbacks from its CDVD interrupt handler.
@@ -263,13 +272,14 @@ static int cb_timer_intr(void *args)
  * ALARM_CB compatibility flag, the alarm is used.
  *
  * One callback at a time, as the drive does one command at a time: besides
- * the read thread, a game's thread calls this for its N-commands (seek,
- * pause, stop, standby, break), e.g. a sound driver that streams from the
- * disc (Onimusha 2). The callback's data and timer are shared.
+ * the read thread (reads, and seek, pause, stop and standby, which the drive
+ * does as well), a game's thread calls this for break and GetToc. The
+ * callback's data and timer are shared.
  */
 void cdvdman_cb_event(int reason)
 {
     iop_sys_clock_t callback_delay = {0,0};
+    iop_sys_clock_t check_delay = {CB_TIMER_CHECK,0};
 
     WaitSema(cdvdman_cbsema);
 
@@ -280,7 +290,7 @@ void cdvdman_cb_event(int reason)
     ClearEventFlag(cdvdman_stat.intr_ef, ~CDVDEF_CB_DONE);
 
     if ((cdvdman_settings.flags & CDVDMAN_COMPAT_ALARM_CB) == 0)
-        cb_timer = AllocHardTimer(TC_SYSCLOCK, 32, 1);
+        cb_timer = cb_timer_alloc();
     if (cb_timer >= 0) {
         cb_timer_irq = GetHardTimerIntrCode(cb_timer);
         SetTimerMode(cb_timer, 0);
@@ -293,6 +303,7 @@ void cdvdman_cb_event(int reason)
         EnableIntr(cb_timer_irq);
         // Interrupt at the compare value (repeat, as timrman does it); the handler stops it
         SetTimerMode(cb_timer, (1 << 6) | (1 << 4) | (1 << 3));
+        SetAlarm(&check_delay, &cb_timer_check, NULL);
     } else {
         SetAlarm(&callback_delay, &event_alarm_cb, &cb_data);
     }
@@ -302,6 +313,7 @@ void cdvdman_cb_event(int reason)
     if (cb_timer >= 0) {
         int oldstate;
 
+        CancelAlarm(&cb_timer_check, NULL);
         DisableIntr(cb_timer_irq, &oldstate);
         ReleaseIntrHandler(cb_timer_irq);
         FreeHardTimer(cb_timer);
@@ -311,6 +323,12 @@ void cdvdman_cb_event(int reason)
     M_DEBUG("    %s(%d) done\n", __FUNCTION__, reason);
 
     SignalSema(cdvdman_cbsema);
+}
+
+//--------------------------------------------------------------
+int cdvdman_has_callback(void)
+{
+    return cb_data.user_cb != NULL;
 }
 
 //--------------------------------------------------------------
@@ -331,12 +349,6 @@ static unsigned int event_alarm_cb(void *args)
     // - is likely to start another read
     if (cb_data->user_cb != NULL) {
         cb_data->user_cb(cb_data->reason);
-    }
-
-    // Callback streaming (cdvdstm)
-    // - is likely to start another read
-    if (cb_data->stm0_cb != NULL) {
-        cb_data->stm0_cb();
     }
 
     // Wakeup threads
@@ -388,6 +400,7 @@ int _start(int argc, char **argv)
 
     // start cdvdman threads
     cdvdman_read_init();
+    stm_module_init();
 
     // register cdrom device driver
     cdvdman_initdev();
@@ -420,9 +433,4 @@ int _shutdown(void)
 int _dummy(void)
 {
     return 1;
-}
-
-// cdvdstm's last export (src/exports.ilb): streaming is not emulated
-void _cdvdstm_none(void)
-{
 }

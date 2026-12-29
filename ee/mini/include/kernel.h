@@ -46,6 +46,8 @@ int AddDmacHandler(int channel, int (*handler)(int channel), int next);
 int RemoveDmacHandler(int channel, int id);
 int _EnableDmac(int channel);
 int _DisableDmac(int channel);
+int CreateThread(ee_thread_t *thread);
+int StartThread(int id, void *arg);
 int GetThreadId(void);
 int SleepThread(void);
 int CreateSema(ee_sema_t *sema);
@@ -58,8 +60,6 @@ void _print(const char *fmt, ...);
 // NULD: the IGR's thread and VBLANK handler (igr.c)
 int AddIntcHandler(int cause, int (*handler)(int cause), int next);
 int _EnableIntc(int cause);
-int CreateThread(ee_thread_t *thread);
-int StartThread(int id, void *arg);
 int ChangeThreadPriority(int id, int priority);
 int SuspendThread(int id);
 int ResumeThread(int id);

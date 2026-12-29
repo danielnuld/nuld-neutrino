@@ -6,15 +6,16 @@ OUT    ?= $(PS2MAX)/build/apps/neutrino
 # ps2sdk's prebuilt IOP modules
 PS2MAX_PS2DEV ?= $(abspath $(PS2MAX)/../ps2dev/install)
 PS2MAX_IRX    ?= $(PS2MAX_PS2DEV)/ps2sdk/iop/irx
+MAXSDK        ?= $(PS2MAX)/libs/maxsdk
 
 all: iop ee
 
 # The IOP modules, with LLVM (iop/Rules.make): $(OUT)/irx/*.irx
 IOP_MODULES = allowdvdv atad_emu bdfs cdvdfsv cdvdman_emu cdvdman_esr1 cdvdman_esr2 fakemod fhi_bd gapfill hdlfs \
-              imgdrv mc_emu ministack mx4sio patch_freemem patch_membo patch_rc_uya smap udpbd usbd_null resetspu rasave
+              imgdrv mc_emu ministack mx4sio patch_freemem patch_membo patch_rc_uya smap spu2init udpbd usbd_null resetspu rasave
 IOP_MAKE    = $(MAKE) OUT=$(OUT) DEBUG=$(IOPCORE_DEBUG)
 
-IOP_TARGETS = $(IOP_MODULES:%=iop-%) iop-raagent iop-memcheck iop-dev9 iop-udpfs iop-smb iop-nfs iop-mmce iop-dvrfile
+IOP_TARGETS = $(IOP_MODULES:%=iop-%) iop-raagent iop-memcheck iop-dev9 iop-udpfs iop-smb iop-nfs iop-mmce iop-dvrfile iop-mxumass iop-sio2hub
 
 iop: $(IOP_TARGETS)
 
@@ -48,9 +49,18 @@ iop-nfs:
 iop-mmce:
 	$(IOP_MAKE) -C iop/mmce
 	$(IOP_MAKE) -C iop/mmce MMCE_FHI=1
+# maxsdk's SIO2 owner, for the MMCE and MX4SIO drivers: $(OUT)/irx/sio2hub.irx
+iop-sio2hub:
+	$(MAKE) -C $(MAXSDK)/iop/sio/sio2hub OUT=$(OUT)/maxsdk IOP_ILB_DIR=$(OUT)/ilb
+	@mkdir -p $(OUT)/irx
+	cp $(OUT)/maxsdk/sio2hub.irx $(OUT)/irx/
 iop-dvrfile:
 	$(IOP_MAKE) -C iop/dvrfile DVRFILE_FS=1
 	$(IOP_MAKE) -C iop/dvrfile DVRFILE_FHI=1
+# maxsdk's USB mass storage driver, its build without messages (as ps2sdk's
+# usbmass_bd_mini): $(OUT)/irx/mxumass_mini.irx
+iop-mxumass:
+	$(MAKE) -C $(MAXSDK)/iop/usb/mxumass MINI=1 OUT=$(OUT)/irx
 
 # The EE side, with LLVM on ee/mini: ee_core.elf, neutrino.elf (packed by ee/packer)
 ee: iop-resetspu # NULD: ee_core embeds it
@@ -84,6 +94,7 @@ copy:
 	cp $(OUT)/irx/patch_rc_uya.irx   ee/loader/modules
 	cp $(OUT)/irx/rasave.irx               ee/loader/modules
 	cp $(OUT)/irx/udpbd.irx                 ee/loader/modules
+	cp $(OUT)/irx/spu2init.irx            ee/loader/modules
 	cp $(OUT)/irx/smap.irx                   ee/loader/modules
 	cp $(OUT)/irx/ministack.irx         ee/loader/modules
 	cp $(OUT)/irx/udpfs_bd.irx              ee/loader/modules
@@ -103,14 +114,14 @@ copy:
 	cp $(PS2MAX_IRX)/bdm.irx               ee/loader/modules
 	cp $(PS2MAX_IRX)/bdmfs_fatfs.irx       ee/loader/modules
 	cp $(PS2MAX_IRX)/ata_bd.irx            ee/loader/modules
-	cp $(PS2MAX_IRX)/ps2hdd-bdm.irx        ee/loader/modules
 	cp $(PS2MAX_IRX)/usbd_mini.irx         ee/loader/modules
-	cp $(PS2MAX_IRX)/usbmass_bd_mini.irx   ee/loader/modules
+	cp $(OUT)/irx/mxumass_mini.irx         ee/loader/modules
 	cp $(OUT)/irx/mx4sio_bd_mini.irx          ee/loader/modules
 	cp $(PS2MAX_IRX)/iLinkman.irx          ee/loader/modules
 	cp $(PS2MAX_IRX)/IEEE1394_bd_mini.irx  ee/loader/modules
 	cp $(OUT)/irx/mmceman.irx                 ee/loader/modules
 	cp $(OUT)/irx/mmcefhi.irx                 ee/loader/modules
+	cp $(OUT)/irx/sio2hub.irx                 ee/loader/modules
 	cp $(OUT)/irx/dvrfile.irx                 ee/loader/modules
 	cp $(OUT)/irx/dvrfile_fhi.irx             ee/loader/modules
 	cp $(PS2MAX_IRX)/dvrdrv.irx            ee/loader/modules

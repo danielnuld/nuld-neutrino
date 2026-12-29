@@ -6,6 +6,7 @@
 
 #include "internal.h"
 #include "cdvdman_read.h"
+#include "stream.h"
 
 static unsigned char cdvdman_media_changed = 1;
 
@@ -120,9 +121,19 @@ int sceCdApplySCmd(u8 cmd, const void *in, u16 in_size, void *out)
 //-------------------------------------------------------------------------
 int sceCdStatus(void)
 {
-    M_DEBUG("%s() = %d\n", __FUNCTION__, (int)cdvdman_stat.status);
+    int status = cdvdman_stat.status;
 
-    return (int)cdvdman_stat.status;
+    // Paused as far as a read is concerned, but the drive still reads
+    if (status == SCECdStatPause) {
+        if (stm_drive_busy())
+            status = SCECdStatSeek; // the same sectors, again and again
+        else if (cdvdman_drive_reads_ahead())
+            status = SCECdStatRead;
+    }
+
+    M_DEBUG("%s() = %d\n", __FUNCTION__, status);
+
+    return status;
 }
 
 //-------------------------------------------------------------------------
@@ -130,17 +141,18 @@ int sceCdBreak_internal(enum ECallSource source)
 {
     M_DEBUG("%s() locked = %d\n", __FUNCTION__, sync_flag_locked);
 
-    if (sync_flag_locked)
-        return 0;
+    // As the real module (lab/BREAK.md): a running read or seek stops and
+    // its callback says SCECdFuncBreak; with nothing running there is no
+    // callback, and SCECdErABRT from IOPRP 1.60 (CDVDMAN 0x020a) on
+    int running = cdvdman_break_running();
+    if (running >= 0)
+        return running;
 
     cdvdman_stat.status = SCECdStatPause;
+    if (cdvdman_settings.cdvd_ver == 0 || cdvdman_settings.cdvd_ver >= 0x020a)
+        cdvdman_stat.err = SCECdErABRT;
 
-    cdvdman_stat.err = SCECdErABRT;
-
-    // Notify external irx that sceCdBreak has finished
-    if (source == ECS_EXTERNAL)
-        cdvdman_cb_event(SCECdFuncBreak);
-
+    (void)source;
     return 1;
 }
 int sceCdBreak(void)

@@ -102,6 +102,9 @@ int main(int argc, char **argv)
         WipeUserMemory((void *)&_stack_end, (void *)eec.ModStorageStart);
         // The upper half (from ModStorageEnd to GetMemorySize()) is taken care of by LoadExecPS2().
         // WipeUserMemory((void *)ModStorageEnd, (void *)GetMemorySize());
+        // The word below this ee_core that games expect to be 0: once, as after a boot
+        if (callcount == 2)
+            *(vu32 *)EEC_ZERO_WORD_1 = 0;
 
         // Reboot the IOP into a clean Emulation Environment
         New_Reset_Iop2(NULL, 0, 1);
@@ -126,6 +129,18 @@ int main(int argc, char **argv)
                 igr_entry = (void *)elf.epc;
                 elf.epc = (u32)IGR_Start;
                 FlushCache(WRITEBACK_DCACHE);
+            }
+
+            // A game of the other region starts in its own region's video mode, as on a console of
+            // that region: some games measure the vsync before they set their mode (Spyro: Enter the
+            // Dragonfly, NTSC, calibrates its clock against it: on a PAL console its game time ran
+            // 50/60 too slow). ExecPS2 sets the console's own mode again ("Initialize GS"), so the
+            // mode is set after it, by VmodeStart, which then jumps to the game.
+            if (eec.flags & (EECORE_FLAG_VMODE_NTSC | EECORE_FLAG_VMODE_PAL)) {
+                vmode_mode = (eec.flags & EECORE_FLAG_VMODE_PAL) ? 3 : 2;
+                vmode_epc  = elf.epc;
+                FlushCache(WRITEBACK_DCACHE);
+                CleanExecPS2((void *)VmodeStart, (void *)elf.gp, argc, argv);
             }
             CleanExecPS2((void *)elf.epc, (void *)elf.gp, argc, argv);
         }

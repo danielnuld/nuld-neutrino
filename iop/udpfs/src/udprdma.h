@@ -115,9 +115,6 @@ int udprdma_recv(udprdma_socket_t *socket, void *buffer, uint32_t size, uint32_t
  */
 int udprdma_is_connected(udprdma_socket_t *socket);
 
-/* NULD: back to a new socket's state, for a discovery after a lost link */
-void udprdma_reset(udprdma_socket_t *socket);
-
 /**
  * Get peer IP address
  *
