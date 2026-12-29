@@ -18,6 +18,7 @@ typedef struct
 typedef SifRpcClientData_t SifRpcReceiveData_t;
 
 void SifInitRpc(int mode);
+int SifTryInitRpc(u32 ticks); // NULD: igr.c
 void SifExitRpc(void);
 int SifBindRpc(SifRpcClientData_t *cd, u32 sid, int mode);
 // end_function and end_param: NULL

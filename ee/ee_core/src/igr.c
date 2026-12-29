@@ -293,6 +293,7 @@ static void IGR_Thread(void *arg)
 
     if (eec.CheatList != NULL)
         DisableCheats();
+reset_iop:
     while (!SifIopReset("", 0))
         ;
     STAGE(COLOR_GREEN);
@@ -306,6 +307,12 @@ static void IGR_Thread(void *arg)
     while (!SifIopSync())
         ;
     STAGE(COLOR_YELLOW);
+    // The game was talking to the IOP: a packet the reset cut in half leaves the channel waiting for its rest, and it
+    // would take the new IOP's answer for it. So stop it, and if the answer is lost all the same (what was left in the
+    // SIF's FIFO), again: that IOP is a quiet one
+    SifStopDma();
+    if (!SifTryInitRpc(294912000)) // 1 s
+        goto reset_iop;
     // Finish the SIF handshake with the new IOP (EELOAD cannot use it otherwise), and stop the game's SPU2 DMA (the
     // looping sound): left running, it hangs the BIOS's CLEARSPU when OSDSYS starts. Both as OPL
     services_start();

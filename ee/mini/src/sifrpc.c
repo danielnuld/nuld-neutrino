@@ -264,7 +264,8 @@ static void init_cmd(void)
 }
 
 //---------------------------------------------------------------------------
-void SifInitRpc(int mode)
+// NULD: ticks: of the CPU's counter to wait for the IOP's answer, 0: for ever. 0 when it did not come
+int SifTryInitRpc(u32 ticks)
 {
     static int reboot_count = 0;
 
@@ -273,21 +274,33 @@ void SifInitRpc(int mode)
         SifExitRpc();
     }
     if (rpc_init)
-        return;
+        return 1;
     rpc_init = 1;
 
     init_cmd();
 
     if (SifGetReg(SIF_SYSREG_RPCINIT))
-        return;
+        return 1;
 
     // Not addr_pkt: that one may still be on its way
     vu32 *init = UNCACHED_SEG(&packets[PACKET_COUNT - 1]);
     init[3]    = 1; // opt: initialise SIFRPC
     send_cmd(SIF_CMD_INIT_CMD, &packets[PACKET_COUNT - 1], 16, NULL, NULL, 0);
-    while (!sregs[SREG_RPCINIT])
-        ;
+    u32 start, now;
+    __asm__ volatile("mfc0 %0, $9" : "=r"(start));
+    while (!sregs[SREG_RPCINIT]) {
+        __asm__ volatile("mfc0 %0, $9" : "=r"(now));
+        if (ticks && now - start > ticks)
+            return 0;
+    }
     SifSetReg(SIF_SYSREG_RPCINIT, 1);
+    return 1;
+}
+
+void SifInitRpc(int mode)
+{
+    (void)mode;
+    SifTryInitRpc(0);
 }
 
 void SifExitRpc(void)
