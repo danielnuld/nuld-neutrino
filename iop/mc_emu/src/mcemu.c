@@ -315,6 +315,22 @@ int hookRegisterLibraryEntires(iop_library_t *lib)
 //------------------------------
 // endfunc
 //---------------------------------------------------------------------------
+/* Before each access to the card image from sio2hub's emulator: suspend MCMAN's
+   session first. fhi has a lock of its own, and a disc read that holds it waits
+   for the SIO2 when the device is on it (MX4SIO). Taking fhi's lock inside the
+   session is the other order, and both threads would wait for ever. */
+static int in_session = 0;
+
+static void leave_session(void)
+{
+    if (in_session) {
+        sio2hub_lock();
+        sio2hub_unlock();
+    }
+}
+//------------------------------
+// endfunc
+//---------------------------------------------------------------------------
 /* sio2hub's emulator for the emulated cards' ports: a transfer whose command
    is the memory card's (0x81) is answered here, any other goes to the SIO2.
    It runs inside MCMAN's session; when the card image's device needs the
@@ -343,7 +359,9 @@ int mcemu_sio2(void *td, void *arg)
     if (ctrl != 0x81)
         return 0;
 
+    in_session = 1;
     Sio2McEmuPacket(sd);
+    in_session = 0;
     return 1;
 }
 //------------------------------
@@ -653,6 +671,7 @@ int MceEraseBlock(MemoryCard *mcd, int page)
     memset(mcd->dbufp, r, mcd->cspec.PageSize);
 
     for (i = 0; i < mcd->cspec.BlockSize; i++) {
+        leave_session();
         r = fhi_write(FHI_FID_MC0 + mcd->mcnum, mcd->dbufp, page + i, 1);
         if (r != 1) {
             M_DEBUG("erase error\n");
@@ -671,6 +690,7 @@ static int do_read(MemoryCard *mcd)
     r = (mcd->flags & 0x10) ? 0xFF : 0x0;
     memset(mcd->cbufp, r, 0x10);
 
+    leave_session();
     r = fhi_read(FHI_FID_MC0 + mcd->mcnum, mcd->dbufp, mcd->rpage, 1);
     if (r != 1) {
         M_DEBUG("read error\n");
@@ -773,6 +793,7 @@ restart:
         size = tot_size - size;
         mcd->wroff = 0;
 
+        leave_session();
         r = fhi_write(FHI_FID_MC0 + mcd->mcnum, mcd->dbufp, mcd->wpage, 1);
         if (r != 1) {
             M_DEBUG("write error.\n");
