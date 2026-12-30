@@ -342,3 +342,6 @@ Loader | Author
 [Modulo](https://github.com/AdityaKumar7209/Modulo-R1-Beta-Preview---PS2) | AdityaKumar7209
 
 Add your project here? Send me a PR.
+
+## Support NULD
+This is the Neutrino fork used by [NULD](https://github.com/danielnuld/nuld). If you enjoy NULD, please consider a donation through [GitHub Sponsors](https://github.com/sponsors/danielnuld) or [Ko-fi](https://ko-fi.com/danielnuld): it helps keep the project going. Thank you for your support, and thank you to [Rick Gaiser](https://github.com/rickgaiser/neutrino) and everyone behind Neutrino, which makes this possible.
