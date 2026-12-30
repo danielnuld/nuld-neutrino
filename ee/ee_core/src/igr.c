@@ -354,6 +354,10 @@ static void IGR_Thread(void *arg)
 
     if (eec.CheatList != NULL)
         DisableCheats();
+    // The game's SIF handler answers the IOP's requests for data (sceSifGetOtherData: Tekken 5's sound), and one that
+    // comes while the IOP shuts down is cut for ever, with all that is sent after it. So no more answers; what is on
+    // its way goes before the reset
+    DisableDmac(DMAC_SIF0);
     while (!SifIopReset("", 0))
         ;
     STAGE(COLOR_GREEN);
