@@ -253,6 +253,67 @@ static void stop_dma_and_gs(void)
         ;
 }
 
+// ---- the reboot's IOP: does it start and answer, and if not, why ----
+static int waited(u32 start, u32 ms)
+{
+    u32 now;
+    asm volatile("mfc0 %0, $9" : "=r"(now));
+    return now - start > ms * 294912;
+}
+
+static int iop_answers(void)
+{
+    const u32 up = SIF_STAT_BOOTEND | SIF_STAT_CMDINIT;
+    u32 start;
+    asm volatile("mfc0 %0, $9" : "=r"(start));
+    while ((SifGetReg(SIF_REG_SMFLAG) & up) != up)
+        if (waited(start, 5000))
+            return 0;
+    STAGE(COLOR_YELLOW);
+    // The game was talking to the IOP: a packet the reset cut in half leaves the channel waiting for its rest, and it
+    // would take the new IOP's answer for it. So stop it
+    SifStopDma();
+    return SifTryInitRpc(294912000); // 1 s
+}
+
+// The colour tells it on the screen for 4 s. The packet's first byte is its size: the IOP's SIFCMD clears it as it
+// reads the packet
+static u32 iop_fault(void)
+{
+    u32 start, color = COLOR_GREEN; // it never started
+    u32 buf = SifGetReg(SIF_SYSREG_SUBADDR);
+    if (*(vu32 *)0x1000c400 & 0x100) // D6_CHCR.STR
+        color = COLOR_RED; // our packets do not leave the EE
+    else if (buf) {
+        ee_kmode_enter();
+        color = *(vu8 *)((buf & 0x1fffff) + 0xbc000000) ? COLOR_MAGENTA : COLOR_BLUE; // there, unread : read, no answer
+        ee_kmode_exit();
+    }
+    STAGE(color);
+    asm volatile("mfc0 %0, $9" : "=r"(start));
+    while (!waited(start, 4000))
+        ;
+    return color;
+}
+
+// A reset the IOP need not read a packet for: its exception vector becomes a jump to its ROM, for its next interrupt
+static void iop_kick(void)
+{
+    vu32 *vector = (vu32 *)0xbc000080;
+    _iop_reboot_count++;
+    SifStopDma();
+    SifSetReg(SIF_REG_SMFLAG, SIF_STAT_BOOTEND);
+    SifSetReg(SIF_REG_SMFLAG, SIF_STAT_SIFINIT);
+    SifSetReg(SIF_REG_SMFLAG, SIF_STAT_CMDINIT);
+    SifSetReg(SIF_SYSREG_RPCINIT, 0);
+    SifSetReg(SIF_SYSREG_SUBADDR, 0);
+    ee_kmode_enter();
+    vector[2] = 0;
+    vector[1] = 0x03400008; // jr k0
+    vector[0] = 0x3c1abfc0; // lui k0, 0xbfc0
+    ee_kmode_exit();
+}
+
 static void IGR_Thread(void *arg)
 {
     (void)arg;
@@ -293,7 +354,6 @@ static void IGR_Thread(void *arg)
 
     if (eec.CheatList != NULL)
         DisableCheats();
-reset_iop:
     while (!SifIopReset("", 0))
         ;
     STAGE(COLOR_GREEN);
@@ -304,15 +364,18 @@ reset_iop:
     if (perf & 0x80000000)
         __asm__ __volatile__("mfc0 $3, $25\n lui $2, 0x8000\n or $3, $3, $2\n xor $3, $3, $2\n mtc0 $3, $25\n sync.p" ::: "$2", "$3");
 
-    while (!SifIopSync())
-        ;
-    STAGE(COLOR_YELLOW);
-    // The game was talking to the IOP: a packet the reset cut in half leaves the channel waiting for its rest, and it
-    // would take the new IOP's answer for it. So stop it, and if the answer is lost all the same (what was left in the
-    // SIF's FIFO), again: that IOP is a quiet one
-    SifStopDma();
-    if (!SifTryInitRpc(294912000)) // 1 s
-        goto reset_iop;
+    if (!iop_answers()) { // once more, then off: never a screen that stays (Tekken 5 on a console)
+        if (iop_fault() == COLOR_BLUE)
+            while (!SifIopReset("", 0))
+                ;
+        else
+            iop_kick();
+        STAGE(COLOR_TEAL);
+        if (!iop_answers()) {
+            iop_fault();
+            power_off();
+        }
+    }
     // Finish the SIF handshake with the new IOP (EELOAD cannot use it otherwise), and stop the game's SPU2 DMA (the
     // looping sound): left running, it hangs the BIOS's CLEARSPU when OSDSYS starts. Both as OPL
     services_start();
